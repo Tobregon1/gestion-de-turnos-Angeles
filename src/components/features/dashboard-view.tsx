@@ -1,0 +1,330 @@
+'use client';
+
+import {
+  ArrowRight,
+  BarChart3,
+  CalendarCheck,
+  CalendarOff,
+  Check,
+  Heart,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useMemo } from 'react';
+import {
+  WeeklyIncomeChart,
+  type DailyIncomePoint,
+} from '@/components/features/weekly-income-chart';
+import { CategoryBadge, StatusBadge } from '@/components/ui/badges';
+import { Button } from '@/components/ui/button';
+import { formatARS, getOffsetDateISO, getTodayISO } from '@/lib/formatters';
+import { useStudioStore } from '@/store/studio-store';
+import type { Client, Service } from '@/types/studio';
+
+const DAY_NAMES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+export function DashboardView() {
+  const appointments = useStudioStore((s) => s.appointments);
+  const transactions = useStudioStore((s) => s.transactions);
+  const clients = useStudioStore((s) => s.clients);
+  const services = useStudioStore((s) => s.services);
+  const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
+  const openCheckoutModal = useStudioStore((s) => s.openCheckoutModal);
+
+  const today = getTodayISO();
+  const currentMonthPrefix = today.slice(0, 7);
+
+  const clientMap = useMemo(() => {
+    const map = new Map<string, Client>();
+    for (const cli of clients) map.set(cli.id, cli);
+    return map;
+  }, [clients]);
+
+  const serviceMap = useMemo(() => {
+    const map = new Map<string, Service>();
+    for (const srv of services) map.set(srv.id, srv);
+    return map;
+  }, [services]);
+
+  const metrics = useMemo(() => {
+    const todayAppointments = appointments
+      .filter((apt) => apt.date === today)
+      .toSorted((a, b) => a.time.localeCompare(b.time));
+
+    const completedTodayCount = todayAppointments.filter(
+      (apt) => apt.status === 'Completado'
+    ).length;
+
+    let todayIncome = 0;
+    let monthIncome = 0;
+    let manicuraIncome = 0;
+    let peluqueriaIncome = 0;
+    const incomeByDate = new Map<string, number>();
+
+    for (const tx of transactions) {
+      if (tx.type !== 'Ingreso') continue;
+      const amt = Number(tx.amount);
+      if (tx.date === today) todayIncome += amt;
+      if (tx.date.startsWith(currentMonthPrefix)) monthIncome += amt;
+      if (tx.category === 'Manicura') manicuraIncome += amt;
+      if (tx.category === 'Peluquería') peluqueriaIncome += amt;
+      incomeByDate.set(tx.date, (incomeByDate.get(tx.date) ?? 0) + amt);
+    }
+
+    const last7Days: DailyIncomePoint[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const iso = getOffsetDateISO(-i);
+      const [y, m, d] = iso.split('-').map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      last7Days.push({
+        label: DAY_NAMES[dateObj.getDay()],
+        iso,
+        amount: incomeByDate.get(iso) ?? 0,
+        isToday: iso === today,
+      });
+    }
+
+    const totalCatIncome = manicuraIncome + peluqueriaIncome;
+    const manicuraPct =
+      totalCatIncome > 0
+        ? Math.round((manicuraIncome / totalCatIncome) * 100)
+        : 50;
+    const peluqueriaPct = totalCatIncome > 0 ? 100 - manicuraPct : 50;
+
+    return {
+      todayAppointments,
+      completedTodayCount,
+      todayIncome,
+      monthIncome,
+      manicuraIncome,
+      peluqueriaIncome,
+      manicuraPct,
+      peluqueriaPct,
+      last7Days,
+    };
+  }, [appointments, transactions, today, currentMonthPrefix]);
+
+  return (
+    <div className="space-y-6 view-fade-in">
+      {/* Tarjetas KPI */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+        <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-ink-secondary uppercase tracking-wider">
+              Turnos de Hoy
+            </p>
+            <p className="font-serif text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
+              {metrics.todayAppointments.length}
+            </p>
+            <p className="text-xs text-ink-muted mt-1">
+              {metrics.completedTodayCount} completados
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-blush-50 text-blush-400 flex items-center justify-center shrink-0">
+            <CalendarCheck className="w-6 h-6" />
+          </div>
+        </div>
+
+        <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-ink-secondary uppercase tracking-wider">
+              Ingresos de Hoy
+            </p>
+            <p className="font-serif text-2xl sm:text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
+              {formatARS(metrics.todayIncome)}
+            </p>
+            <p className="text-xs text-emerald-600 mt-1">Caja diaria activa</p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-beige-50 text-blush-400 flex items-center justify-center border border-beige-100 shrink-0">
+            <Sparkles className="w-6 h-6" />
+          </div>
+        </div>
+
+        <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-ink-secondary uppercase tracking-wider">
+              Ingresos del Mes
+            </p>
+            <p className="font-serif text-2xl sm:text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
+              {formatARS(metrics.monthIncome)}
+            </p>
+            <p className="text-xs text-ink-muted mt-1">Acumulado mensual</p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-blush-50 text-blush-400 flex items-center justify-center shrink-0">
+            <TrendingUp className="w-6 h-6" />
+          </div>
+        </div>
+
+        <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-ink-secondary uppercase tracking-wider">
+              Total Clientas
+            </p>
+            <p className="font-serif text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
+              {clients.length}
+            </p>
+            <p className="text-xs text-ink-muted mt-1">Base activa CRM</p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-beige-50 text-blush-400 flex items-center justify-center border border-beige-100 shrink-0">
+            <Heart className="w-6 h-6" />
+          </div>
+        </div>
+      </div>
+
+      {/* Grid Principal: Próximos Turnos + Gráficos */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 bg-white rounded-3xl border border-beige-100 shadow-soft overflow-hidden flex flex-col">
+          <div className="px-6 py-5 border-b border-beige-100 flex items-center justify-between">
+            <div>
+              <h3 className="font-serif text-lg font-semibold text-ink-primary">
+                Turnos de Hoy
+              </h3>
+              <p className="text-xs text-ink-secondary">
+                Agenda ordenada por horario
+              </p>
+            </div>
+            <Link
+              href="/agenda"
+              className="text-xs font-semibold text-blush-400 hover:underline flex items-center gap-1"
+            >
+              Ver agenda completa <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <div className="divide-y divide-beige-100/80 flex-1">
+            {metrics.todayAppointments.length === 0 ? (
+              <div className="p-10 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-beige-50 text-ink-muted flex items-center justify-center mx-auto">
+                  <CalendarOff className="w-6 h-6" />
+                </div>
+                <p className="text-sm text-ink-secondary">
+                  No hay turnos agendados para hoy.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openAppointmentModal(null, today)}
+                  className="px-4 py-2 rounded-xl bg-blush-50 text-blush-400 text-xs font-semibold hover:bg-blush-100 transition-colors"
+                >
+                  + Agendar primer turno
+                </button>
+              </div>
+            ) : (
+              metrics.todayAppointments.map((apt) => {
+                const client = clientMap.get(apt.clientId);
+                const service = serviceMap.get(apt.serviceId);
+
+                return (
+                  <div
+                    key={apt.id}
+                    className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-beige-50/40 transition-colors"
+                  >
+                    <div className="flex items-start sm:items-center gap-4">
+                      <div className="px-3 py-2 rounded-2xl bg-beige-50 border border-beige-100 text-center min-w-[68px]">
+                        <span className="block text-sm font-bold text-ink-primary tabular-nums">
+                          {apt.time}
+                        </span>
+                        <span className="block text-[10px] text-ink-muted">
+                          {apt.duration} min
+                        </span>
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-semibold text-ink-primary">
+                            {client?.name ?? 'Clienta eliminada'}
+                          </p>
+                          <CategoryBadge
+                            category={service?.category ?? 'Manicura'}
+                          />
+                        </div>
+                        <p className="text-xs text-ink-secondary mt-0.5">
+                          {service?.name ?? 'Servicio eliminado'} •{' '}
+                          <span className="text-ink-muted">
+                            {apt.professional}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-3">
+                      <StatusBadge status={apt.status} />
+                      {apt.status !== 'Completado' &&
+                      apt.status !== 'Cancelado' ? (
+                        <Button
+                          size="sm"
+                          onClick={() => openCheckoutModal(apt.id)}
+                          className="shadow-xs"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Cobrar</span>
+                        </Button>
+                      ) : (
+                        <span className="text-xs font-semibold text-ink-secondary tabular-nums">
+                          {formatARS(apt.price)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Columna derecha: Ingresos Semanales + Rubros */}
+        <div className="space-y-6">
+          <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="font-serif text-lg font-semibold text-ink-primary">
+                  Ingresos Semanales
+                </h3>
+                <p className="text-xs text-ink-secondary">Últimos 7 días</p>
+              </div>
+              <BarChart3 className="w-5 h-5 text-blush-300" />
+            </div>
+            <WeeklyIncomeChart data={metrics.last7Days} />
+          </div>
+
+          <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft space-y-4">
+            <h3 className="font-serif text-lg font-semibold text-ink-primary">
+              Distribución por Rubro
+            </h3>
+            <div className="space-y-3">
+              <div>
+                <div className="flex justify-between text-xs font-medium mb-1.5">
+                  <span className="text-ink-primary">Manicura</span>
+                  <span className="text-blush-400 font-semibold tabular-nums">
+                    {metrics.manicuraPct}% ({formatARS(metrics.manicuraIncome)})
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-beige-50 rounded-full overflow-hidden">
+                  <div
+                    style={{ width: `${metrics.manicuraPct}%` }}
+                    className="h-full bg-blush-300 rounded-full transition-[width] duration-500 ease-out"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs font-medium mb-1.5">
+                  <span className="text-ink-primary">Peluquería</span>
+                  <span className="text-ink-secondary font-semibold tabular-nums">
+                    {metrics.peluqueriaPct}% (
+                    {formatARS(metrics.peluqueriaIncome)})
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-beige-50 rounded-full overflow-hidden">
+                  <div
+                    style={{ width: `${metrics.peluqueriaPct}%` }}
+                    className="h-full bg-beige-200 rounded-full transition-[width] duration-500 ease-out"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

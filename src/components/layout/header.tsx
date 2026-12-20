@@ -1,0 +1,64 @@
+'use client';
+
+import { CalendarPlus, Menu } from 'lucide-react';
+import { usePathname } from 'next/navigation';
+import { Button } from '@/components/ui/button';
+import { BRAND } from '@/lib/brand';
+import { formatFullDateAR } from '@/lib/formatters';
+import { useStudioStore } from '@/store/studio-store';
+
+const ROUTE_TITLES: Record<string, string> = {
+  '/': 'Panel Principal',
+  '/agenda': 'Agenda y Turnos',
+  '/servicios': 'Servicios y Precios',
+  '/clientas': 'Clientas',
+  '/finanzas': 'Caja y Finanzas',
+};
+
+interface HeaderProps {
+  onOpenMobileMenu: () => void;
+}
+
+export function Header({ onOpenMobileMenu }: HeaderProps) {
+  const pathname = usePathname();
+  const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
+  const title = ROUTE_TITLES[pathname] ?? BRAND.name;
+  const dateLabel = formatFullDateAR();
+
+  return (
+    <header className="sticky top-0 z-20 bg-beige-50/85 backdrop-blur-md border-b border-beige-100 px-4 sm:px-8 py-4 flex items-center justify-between">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onOpenMobileMenu}
+          aria-label="Abrir menú"
+          className="lg:hidden p-2.5 rounded-xl bg-white border border-beige-100 text-ink-primary shadow-xs transition-colors hover:bg-beige-50"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+        <div>
+          <h2 className="font-serif text-xl sm:text-2xl font-semibold text-ink-primary">
+            {title}
+          </h2>
+          <p
+            suppressHydrationWarning
+            className="text-xs text-ink-secondary capitalize"
+          >
+            {dateLabel}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 sm:gap-3">
+        <Button
+          variant="secondary"
+          onClick={() => openAppointmentModal()}
+          className="hidden sm:inline-flex px-4 py-2.5"
+        >
+          <CalendarPlus className="w-4 h-4 text-blush-400" />
+          <span>Nuevo Turno</span>
+        </Button>
+      </div>
+    </header>
+  );
+}

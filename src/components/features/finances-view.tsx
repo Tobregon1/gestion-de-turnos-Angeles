@@ -1,0 +1,245 @@
+'use client';
+
+import { Plus, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { formatARS, formatDateAR } from '@/lib/formatters';
+import { useStudioStore } from '@/store/studio-store';
+import type { PaymentMethod, TransactionType } from '@/types/studio';
+
+const PAYMENT_METHODS: PaymentMethod[] = [
+  'Efectivo',
+  'Transferencia',
+  'Tarjeta / Mercado Pago',
+];
+
+const FILTER_TYPES: Array<'Todos' | TransactionType> = [
+  'Todos',
+  'Ingreso',
+  'Egreso',
+];
+
+export function FinancesView() {
+  const transactions = useStudioStore((s) => s.transactions);
+  const openTransactionModal = useStudioStore((s) => s.openTransactionModal);
+  const deleteTransaction = useStudioStore((s) => s.deleteTransaction);
+  const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
+
+  const [filterType, setFilterType] = useState<'Todos' | TransactionType>(
+    'Todos'
+  );
+
+  const summary = useMemo(() => {
+    let totalIn = 0;
+    let totalOut = 0;
+    const byMethod = new Map<PaymentMethod, number>(
+      PAYMENT_METHODS.map((m) => [m, 0])
+    );
+
+    for (const tx of transactions) {
+      const amount = Number(tx.amount);
+      if (tx.type === 'Ingreso') {
+        totalIn += amount;
+        byMethod.set(tx.method, (byMethod.get(tx.method) ?? 0) + amount);
+      } else {
+        totalOut += amount;
+      }
+    }
+
+    const methodTotals = PAYMENT_METHODS.map((method) => {
+      const amount = byMethod.get(method) ?? 0;
+      const pct = totalIn > 0 ? Math.round((amount / totalIn) * 100) : 0;
+      return { name: method, amount, pct };
+    });
+
+    return {
+      totalIn,
+      totalOut,
+      balance: totalIn - totalOut,
+      methodTotals,
+    };
+  }, [transactions]);
+
+  const filteredTransactions = useMemo(() => {
+    if (filterType === 'Todos') return transactions;
+    return transactions.filter((tx) => tx.type === filterType);
+  }, [transactions, filterType]);
+
+  const handleDelete = (txId: string) => {
+    openConfirmModal(
+      'Eliminar movimiento',
+      '¿Seguro que deseás eliminar este registro de la caja?',
+      () => deleteTransaction(txId)
+    );
+  };
+
+  return (
+    <div className="space-y-6 view-fade-in">
+      {/* Resumen Financiero */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
+          <p className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+            Ingresos Totales
+          </p>
+          <p className="font-serif text-3xl font-semibold text-emerald-700 mt-2 tabular-nums">
+            {formatARS(summary.totalIn)}
+          </p>
+        </div>
+
+        <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
+          <p className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
+            Egresos Totales
+          </p>
+          <p className="font-serif text-3xl font-semibold text-rose-600 mt-2 tabular-nums">
+            {formatARS(summary.totalOut)}
+          </p>
+        </div>
+
+        <div className="bg-gradient-to-br from-blush-50 to-white rounded-3xl p-6 border border-blush-200/70 shadow-soft">
+          <p className="text-xs font-semibold uppercase tracking-wider text-blush-400">
+            Balance Neto
+          </p>
+          <p className="font-serif text-3xl font-semibold text-ink-primary mt-2 tabular-nums">
+            {formatARS(summary.balance)}
+          </p>
+        </div>
+      </div>
+
+      {/* Desglose por método de pago */}
+      <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
+        <h3 className="font-serif text-lg font-semibold text-ink-primary mb-4">
+          Ingresos por Método de Pago
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          {summary.methodTotals.map((m) => (
+            <div
+              key={m.name}
+              className="p-4 rounded-2xl bg-beige-50/70 border border-beige-100 space-y-2"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-ink-primary">{m.name}</span>
+                <span className="text-blush-400 font-bold tabular-nums">
+                  {m.pct}%
+                </span>
+              </div>
+              <p className="font-serif text-xl font-semibold text-ink-primary tabular-nums">
+                {formatARS(m.amount)}
+              </p>
+              <div className="w-full h-2 bg-beige-100 rounded-full overflow-hidden">
+                <div
+                  style={{ width: `${m.pct}%` }}
+                  className="h-full bg-blush-300 rounded-full transition-[width] duration-500 ease-out"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Historial de Movimientos */}
+      <div className="bg-white rounded-3xl border border-beige-100 shadow-soft overflow-hidden">
+        <div className="p-5 sm:px-6 border-b border-beige-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="inline-flex bg-beige-50 p-1 rounded-2xl border border-beige-100 self-start">
+            {FILTER_TYPES.map((type) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => setFilterType(type)}
+                className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                  filterType === type
+                    ? 'bg-white text-ink-primary shadow-xs'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {type === 'Todos' ? 'Todos' : `${type}s`}
+              </button>
+            ))}
+          </div>
+
+          <Button
+            size="sm"
+            onClick={openTransactionModal}
+            className="rounded-2xl px-5 py-2.5"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Registrar Movimiento</span>
+          </Button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-beige-50/60 text-[11px] uppercase tracking-wider text-ink-muted border-b border-beige-100">
+                <th className="py-3.5 px-6 font-semibold">Fecha</th>
+                <th className="py-3.5 px-6 font-semibold">Concepto</th>
+                <th className="py-3.5 px-6 font-semibold">Método</th>
+                <th className="py-3.5 px-6 font-semibold text-right">Monto</th>
+                <th className="py-3.5 px-4" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-beige-100/80 text-sm">
+              {filteredTransactions.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="py-10 text-center text-ink-secondary"
+                  >
+                    No hay movimientos registrados.
+                  </td>
+                </tr>
+              ) : (
+                filteredTransactions.map((tx) => (
+                  <tr
+                    key={tx.id}
+                    className="hover:bg-beige-50/40 transition-colors"
+                  >
+                    <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap tabular-nums">
+                      {formatDateAR(tx.date)}
+                    </td>
+                    <td className="py-4 px-6 font-medium text-ink-primary">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            tx.type === 'Ingreso'
+                              ? 'bg-emerald-400'
+                              : 'bg-rose-400'
+                          }`}
+                        />
+                        <span>{tx.concept}</span>
+                      </div>
+                    </td>
+                    <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap">
+                      {tx.method}
+                    </td>
+                    <td
+                      className={`py-4 px-6 text-right font-semibold whitespace-nowrap tabular-nums ${
+                        tx.type === 'Ingreso'
+                          ? 'text-emerald-700'
+                          : 'text-rose-600'
+                      }`}
+                    >
+                      {tx.type === 'Ingreso' ? '+' : '-'}{' '}
+                      {formatARS(tx.amount)}
+                    </td>
+                    <td className="py-4 px-4 text-right">
+                      <Button
+                        variant="danger"
+                        size="icon"
+                        title="Eliminar"
+                        aria-label={`Eliminar movimiento ${tx.concept}`}
+                        onClick={() => handleDelete(tx.id)}
+                        className="p-1.5"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

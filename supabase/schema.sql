@@ -1,0 +1,71 @@
+-- ============================================================================
+-- Angeles — Esquema PostgreSQL / Supabase
+-- Podés pegar este script directamente en el SQL Editor de Supabase
+-- o usar `npm run db:push` con Drizzle Kit.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS professionals (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  specialty TEXT NOT NULL DEFAULT 'Manicura',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS services (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('Manicura', 'Peluquería')),
+  price INTEGER NOT NULL CHECK (price >= 0),
+  duration INTEGER NOT NULL CHECK (duration >= 15),
+  description TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS services_category_idx ON services (category);
+
+CREATE TABLE IF NOT EXISTS clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  instagram TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  visits INTEGER NOT NULL DEFAULT 0 CHECK (visits >= 0),
+  total_spent INTEGER NOT NULL DEFAULT 0 CHECK (total_spent >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS clients_name_idx ON clients (name);
+
+CREATE TABLE IF NOT EXISTS appointments (
+  id TEXT PRIMARY KEY,
+  client_id TEXT REFERENCES clients(id) ON DELETE SET NULL,
+  service_id TEXT REFERENCES services(id) ON DELETE SET NULL,
+  price INTEGER NOT NULL CHECK (price >= 0),
+  duration INTEGER NOT NULL CHECK (duration >= 15),
+  date TEXT NOT NULL,
+  time TEXT NOT NULL,
+  professional TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Confirmado'
+    CHECK (status IN ('Confirmado', 'En Atención', 'Completado', 'Cancelado')),
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS appointments_date_time_idx ON appointments (date, time);
+CREATE INDEX IF NOT EXISTS appointments_status_idx ON appointments (status);
+
+CREATE TABLE IF NOT EXISTS transactions (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('Ingreso', 'Egreso')),
+  concept TEXT NOT NULL,
+  amount INTEGER NOT NULL CHECK (amount >= 0),
+  date TEXT NOT NULL,
+  method TEXT NOT NULL CHECK (method IN ('Efectivo', 'Transferencia', 'Tarjeta / Mercado Pago')),
+  category TEXT NOT NULL DEFAULT 'Otros',
+  appointment_id TEXT REFERENCES appointments(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS transactions_date_idx ON transactions (date);
+CREATE INDEX IF NOT EXISTS transactions_type_idx ON transactions (type);

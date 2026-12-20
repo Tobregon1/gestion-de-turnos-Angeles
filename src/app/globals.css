@@ -1,0 +1,101 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-serif: var(--font-playfair), Georgia, serif;
+  --font-sans: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+
+  /* Paleta cálida Angeles */
+  --color-beige-50: #F7F3EE;
+  --color-beige-100: #EFE6DC;
+  --color-beige-200: #DFD3C3;
+  --color-beige-300: #CBBBA6;
+
+  --color-blush-50: #FCE7F3;
+  --color-blush-100: #F9D8E6;
+  --color-blush-200: #F3BFD5;
+  --color-blush-300: #E598B2;
+  --color-blush-400: #D47B99;
+
+  --color-ink-primary: #3A3232;
+  --color-ink-secondary: #7A6C6C;
+  --color-ink-muted: #A39595;
+
+  --shadow-soft: 0 4px 20px -2px rgba(58, 50, 50, 0.05);
+  --shadow-card: 0 8px 30px -4px rgba(58, 50, 50, 0.06);
+  --shadow-blush: 0 6px 20px -4px rgba(229, 152, 178, 0.35);
+
+  --ease-studio-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@layer base {
+  body {
+    background-color: var(--color-beige-50);
+    color: var(--color-ink-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
+/* Scrollbar delicado */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F7F3EE;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #DFD3C3;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #E598B2;
+}
+
+/* Animaciones discretas GPU-only (transform + opacity) */
+@keyframes viewFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.view-fade-in {
+  animation: viewFadeIn 220ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+.modal-reveal {
+  animation: modalReveal 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-fade-in,
+  .modal-reveal {
+    animation: none;
+  }
+}
