@@ -4,13 +4,20 @@
 -- o usar `npm run db:push` con Drizzle Kit.
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS professionals (
+CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  specialty TEXT NOT NULL DEFAULT 'Manicura',
+  username TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'manicurista'
+    CHECK (role IN ('admin', 'manicurista', 'peluquera', 'ambos')),
   active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique_idx ON users (username);
+CREATE INDEX IF NOT EXISTS users_role_idx ON users (role);
+CREATE INDEX IF NOT EXISTS users_active_idx ON users (active);
 
 CREATE TABLE IF NOT EXISTS services (
   id TEXT PRIMARY KEY,
@@ -54,6 +61,8 @@ CREATE TABLE IF NOT EXISTS appointments (
 
 CREATE INDEX IF NOT EXISTS appointments_date_time_idx ON appointments (date, time);
 CREATE INDEX IF NOT EXISTS appointments_status_idx ON appointments (status);
+CREATE INDEX IF NOT EXISTS appointments_client_id_idx ON appointments (client_id);
+CREATE INDEX IF NOT EXISTS appointments_service_id_idx ON appointments (service_id);
 
 CREATE TABLE IF NOT EXISTS transactions (
   id TEXT PRIMARY KEY,
@@ -69,3 +78,4 @@ CREATE TABLE IF NOT EXISTS transactions (
 
 CREATE INDEX IF NOT EXISTS transactions_date_idx ON transactions (date);
 CREATE INDEX IF NOT EXISTS transactions_type_idx ON transactions (type);
+CREATE INDEX IF NOT EXISTS transactions_appointment_id_idx ON transactions (appointment_id);

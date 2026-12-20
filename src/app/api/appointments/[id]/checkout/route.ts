@@ -1,7 +1,17 @@
 import { metric } from '@vercel/functions';
 import { NextResponse } from 'next/server';
-import { checkoutAppointmentRecord } from '@/db/queries';
-import { ensureDatabaseResponse, handleApiError } from '@/lib/api-helpers';
+import {
+  checkoutAppointmentRecord,
+  fetchAppointmentById,
+  fetchServiceById,
+} from '@/db/queries';
+import {
+  ensureDatabaseResponse,
+  forbiddenResponse,
+  handleApiError,
+  requireAuthUser,
+} from '@/lib/api-helpers';
+import { canAccessRubro, isAdmin } from '@/lib/permissions';
 import { checkoutInputSchema } from '@/lib/validators';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -10,9 +20,32 @@ export async function POST(request: Request, context: RouteContext) {
   const guard = ensureDatabaseResponse();
   if (guard) return guard;
 
+  const auth = await requireAuthUser();
+  if (auth.response) return auth.response;
+
   const startedAt = performance.now();
   try {
     const { id } = await context.params;
+    const existing = await fetchAppointmentById(id);
+    if (!existing) {
+      metric('studio.appointment.checkout', 1, { outcome: 'not_found' });
+      return NextResponse.json(
+        { error: 'Turno no encontrado' },
+        { status: 404 }
+      );
+    }
+
+    if (!isAdmin(auth.user)) {
+      const service = existing.serviceId
+        ? await fetchServiceById(existing.serviceId)
+        : null;
+      if (!service || !canAccessRubro(auth.user, service.category)) {
+        return forbiddenResponse(
+          'No tenés permisos para cobrar turnos fuera de tu rubro'
+        );
+      }
+    }
+
     const body = await request.json();
     const parsed = checkoutInputSchema.parse(body);
     const result = await checkoutAppointmentRecord(id, parsed);

@@ -5,8 +5,13 @@ import { Toaster } from 'sonner';
 import { StudioShell } from '@/components/layout/studio-shell';
 import { isDatabaseConfigured } from '@/db';
 import { fetchStudioSnapshot } from '@/db/queries';
+import { getSessionUser } from '@/lib/api-helpers';
 import { BRAND } from '@/lib/brand';
-import type { StorageMode, StudioSnapshot } from '@/types/studio';
+import type {
+  StorageMode,
+  StudioSnapshot,
+  StudioUser,
+} from '@/types/studio';
 import './globals.css';
 
 const playfair = Playfair_Display({
@@ -33,21 +38,27 @@ export const metadata: Metadata = {
 
 async function resolveInitialStudioState(): Promise<{
   storageMode: StorageMode;
+  initialUser: StudioUser | null;
   initialData: StudioSnapshot | null;
 }> {
   if (!isDatabaseConfigured()) {
-    return { storageMode: 'local', initialData: null };
+    return { storageMode: 'local', initialUser: null, initialData: null };
   }
 
   try {
-    const initialData = await fetchStudioSnapshot();
-    return { storageMode: 'postgres', initialData };
+    const initialUser = await getSessionUser();
+    if (!initialUser) {
+      return { storageMode: 'postgres', initialUser: null, initialData: null };
+    }
+
+    const initialData = await fetchStudioSnapshot(initialUser);
+    return { storageMode: 'postgres', initialUser, initialData };
   } catch (error) {
     console.warn(
       `[${BRAND.name}] DATABASE_URL configurada pero no se pudo consultar PostgreSQL; iniciando en modo local:`,
       error
     );
-    return { storageMode: 'local', initialData: null };
+    return { storageMode: 'local', initialUser: null, initialData: null };
   }
 }
 
@@ -56,12 +67,17 @@ export default async function RootLayout({
 }: {
   children: ReactNode;
 }) {
-  const { storageMode, initialData } = await resolveInitialStudioState();
+  const { storageMode, initialUser, initialData } =
+    await resolveInitialStudioState();
 
   return (
     <html lang="es-AR" className={`${playfair.variable} ${jakarta.variable}`}>
       <body className="antialiased">
-        <StudioShell storageMode={storageMode} initialData={initialData}>
+        <StudioShell
+          storageMode={storageMode}
+          initialUser={initialUser}
+          initialData={initialData}
+        >
           {children}
         </StudioShell>
         <Toaster

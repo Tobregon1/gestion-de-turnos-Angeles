@@ -1,9 +1,13 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { formatARS, getTodayISO } from '@/lib/formatters';
+import {
+  canAccessService,
+  getStaffOptionsForRubro,
+} from '@/lib/permissions';
 import { appointmentInputSchema } from '@/lib/validators';
 import { useStudioStore } from '@/store/studio-store';
 import type { Appointment, AppointmentStatus } from '@/types/studio';
@@ -22,14 +26,35 @@ function AppointmentModalForm({
   defaultDate?: string;
   onClose: () => void;
 }) {
+  const currentUser = useStudioStore((s) => s.currentUser);
   const clients = useStudioStore((s) => s.clients);
-  const services = useStudioStore((s) => s.services);
-  const professionals = useStudioStore((s) => s.professionals);
+  const allServices = useStudioStore((s) => s.services);
+  const staff = useStudioStore((s) => s.staff);
+  const professionalsFallback = useStudioStore((s) => s.professionals);
   const saveAppointment = useStudioStore((s) => s.saveAppointment);
 
+  const allowedServices = useMemo(
+    () => allServices.filter((s) => canAccessService(currentUser, s)),
+    [allServices, currentUser]
+  );
+
   const initialService = editing
-    ? services.find((s) => s.id === editing.serviceId) ?? services[0]
-    : services[0];
+    ? allowedServices.find((s) => s.id === editing.serviceId) ??
+      allowedServices[0]
+    : allowedServices[0];
+
+  const getProfessionalChoices = (rubro?: 'Manicura' | 'Peluquería') => {
+    const matched = getStaffOptionsForRubro(staff, rubro).map(
+      (m) => m.displayName
+    );
+    const list = matched.length > 0 ? matched : professionalsFallback;
+    if (editing?.professional && !list.includes(editing.professional)) {
+      return [editing.professional, ...list];
+    }
+    return list;
+  };
+
+  const initialProfChoices = getProfessionalChoices(initialService?.category);
 
   const [clientId, setClientId] = useState(
     editing?.clientId || clients[0]?.id || ''
@@ -48,7 +73,11 @@ function AppointmentModalForm({
   );
   const [time, setTime] = useState(editing?.time || '11:00');
   const [professional, setProfessional] = useState(
-    editing?.professional || professionals[0] || ''
+    editing?.professional ||
+      (currentUser &&
+      initialProfChoices.includes(currentUser.displayName)
+        ? currentUser.displayName
+        : initialProfChoices[0] || '')
   );
   const [status, setStatus] = useState<AppointmentStatus>(
     editing?.status || 'Confirmado'
@@ -57,12 +86,31 @@ function AppointmentModalForm({
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const selectedService = allowedServices.find((s) => s.id === serviceId);
+  const professionalOptions = useMemo(() => {
+    const matched = getStaffOptionsForRubro(
+      staff,
+      selectedService?.category
+    ).map((m) => m.displayName);
+    const base = matched.length > 0 ? matched : professionalsFallback;
+    if (professional && !base.includes(professional)) {
+      return [professional, ...base];
+    }
+    return base;
+  }, [staff, selectedService?.category, professionalsFallback, professional]);
+
   const handleServiceChange = (nextServiceId: string) => {
     setServiceId(nextServiceId);
-    const found = services.find((s) => s.id === nextServiceId);
+    const found = allowedServices.find((s) => s.id === nextServiceId);
     if (found) {
       setPrice(String(found.price));
       setDuration(String(found.duration));
+      const nextProfs = getStaffOptionsForRubro(staff, found.category).map(
+        (m) => m.displayName
+      );
+      if (nextProfs.length > 0 && !nextProfs.includes(professional)) {
+        setProfessional(nextProfs[0]);
+      }
     }
   };
 
@@ -95,14 +143,15 @@ function AppointmentModalForm({
     }
   };
 
-  const noClientsOrServices = clients.length === 0 || services.length === 0;
+  const noClientsOrServices =
+    clients.length === 0 || allowedServices.length === 0;
 
   return (
     <form onSubmit={handleSubmit} className="p-6 space-y-4">
       {noClientsOrServices ? (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
           Para agendar un turno necesitás tener al menos una clienta y un
-          servicio cargados.
+          servicio habilitado en tu rubro.
         </div>
       ) : null}
 
@@ -142,7 +191,7 @@ function AppointmentModalForm({
           onChange={(e) => handleServiceChange(e.target.value)}
           className={INPUT_CLASS}
         >
-          {services.map((srv) => (
+          {allowedServices.map((srv) => (
             <option key={srv.id} value={srv.id}>
               [{srv.category}] {srv.name} — {formatARS(srv.price)}
             </option>
@@ -224,7 +273,7 @@ function AppointmentModalForm({
             onChange={(e) => setProfessional(e.target.value)}
             className={INPUT_CLASS}
           >
-            {professionals.map((prof) => (
+            {professionalOptions.map((prof) => (
               <option key={prof} value={prof}>
                 {prof}
               </option>

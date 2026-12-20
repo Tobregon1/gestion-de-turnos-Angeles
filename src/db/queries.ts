@@ -1,20 +1,27 @@
-import { asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import {
   appointments,
   clients,
-  professionals,
   services,
   transactions,
+  users,
 } from '@/db/schema';
+import {
+  hashPasswordServer,
+  verifyPasswordServer,
+} from '@/lib/auth-server';
 import { generateId, getTodayISO } from '@/lib/formatters';
-import { DEFAULT_PROFESSIONALS } from '@/lib/seed-data';
+import { filterSnapshotForUser } from '@/lib/permissions';
+import { DEFAULT_PROFESSIONALS, DEFAULT_STAFF } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
   CheckoutFormInput,
   ClientFormInput,
+  CreateUserFormInput,
   ServiceFormInput,
   TransactionFormInput,
+  UpdateUserFormInput,
 } from '@/lib/validators';
 import type {
   Appointment,
@@ -24,11 +31,44 @@ import type {
   PaymentMethod,
   Service,
   ServiceCategory,
+  StaffMember,
   StudioSnapshot,
+  StudioUser,
   Transaction,
   TransactionCategory,
   TransactionType,
+  UserRole,
 } from '@/types/studio';
+
+export class DomainError extends Error {
+  status: number;
+
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = 'DomainError';
+    this.status = status;
+  }
+}
+
+function mapUser(row: typeof users.$inferSelect): StudioUser {
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.displayName,
+    role: row.role as UserRole,
+    active: row.active,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function mapStaff(row: typeof users.$inferSelect): StaffMember {
+  return {
+    id: row.id,
+    displayName: row.displayName,
+    role: row.role as UserRole,
+    active: row.active,
+  };
+}
 
 function mapService(row: typeof services.$inferSelect): Service {
   return {
@@ -81,17 +121,211 @@ function mapTransaction(row: typeof transactions.$inferSelect): Transaction {
   };
 }
 
-export async function fetchStudioSnapshot(): Promise<StudioSnapshot> {
+export async function fetchAllUsers(): Promise<StudioUser[]> {
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(users)
+    .orderBy(asc(users.role), asc(users.displayName));
+  return rows.map(mapUser);
+}
+
+export async function fetchUserById(id: string): Promise<StudioUser | null> {
+  const db = getDb();
+  const [row] = await db.select().from(users).where(eq(users.id, id));
+  return row ? mapUser(row) : null;
+}
+
+export async function authenticateUserRecord(
+  username: string,
+  password: string
+): Promise<StudioUser> {
+  const db = getDb();
+  const normalizedUsername = username.trim().toLowerCase();
+  const [row] = await db
+    .select()
+    .from(users)
+    .where(eq(users.username, normalizedUsername));
+
+  if (!row) {
+    throw new DomainError('Usuario o contraseña incorrectos', 401);
+  }
+
+  const valid = await verifyPasswordServer(password, row.passwordHash);
+  if (!valid) {
+    throw new DomainError('Usuario o contraseña incorrectos', 401);
+  }
+
+  if (!row.active) {
+    throw new DomainError(
+      'Tu usuario está desactivado. Contactá a una administradora.',
+      403
+    );
+  }
+
+  return mapUser(row);
+}
+
+export async function createUserRecord(
+  input: CreateUserFormInput
+): Promise<StudioUser> {
+  const db = getDb();
+  const normalizedUsername = input.username.trim().toLowerCase();
+
+  const [existing] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.username, normalizedUsername));
+
+  if (existing) {
+    throw new DomainError(
+      `El usuario "@${normalizedUsername}" ya existe`,
+      409
+    );
+  }
+
+  const passwordHash = await hashPasswordServer(input.password);
+  const [inserted] = await db
+    .insert(users)
+    .values({
+      id: generateId('usr'),
+      username: normalizedUsername,
+      displayName: input.displayName.trim(),
+      passwordHash,
+      role: input.role,
+      active: input.active,
+    })
+    .returning();
+
+  return mapUser(inserted);
+}
+
+export async function updateUserRecord(
+  id: string,
+  input: UpdateUserFormInput,
+  actorId: string
+): Promise<StudioUser | null> {
+  const db = getDb();
+  const normalizedUsername = input.username.trim().toLowerCase();
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(users).where(eq(users.id, id));
+    if (!existing) return null;
+
+    if (id === actorId && (!input.active || input.role !== 'admin')) {
+      throw new DomainError(
+        'No podés quitarte permisos de Admin ni desactivar tu propia cuenta.',
+        400
+      );
+    }
+
+    const wasActiveAdmin = existing.role === 'admin' && existing.active;
+    const willBeActiveAdmin = input.role === 'admin' && input.active;
+    if (wasActiveAdmin && !willBeActiveAdmin) {
+      const otherAdmins = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.role, 'admin'),
+            eq(users.active, true),
+            ne(users.id, id)
+          )
+        );
+      if (otherAdmins.length === 0) {
+        throw new DomainError(
+          'Debe quedar al menos una cuenta Admin activa en el sistema.',
+          400
+        );
+      }
+    }
+
+    const [conflict] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.username, normalizedUsername), ne(users.id, id)));
+
+    if (conflict) {
+      throw new DomainError(
+        `El usuario "@${normalizedUsername}" ya está en uso`,
+        409
+      );
+    }
+
+    const nextPasswordHash =
+      input.password && input.password.length > 0
+        ? await hashPasswordServer(input.password)
+        : existing.passwordHash;
+
+    const [updated] = await tx
+      .update(users)
+      .set({
+        username: normalizedUsername,
+        displayName: input.displayName.trim(),
+        passwordHash: nextPasswordHash,
+        role: input.role,
+        active: input.active,
+      })
+      .where(eq(users.id, id))
+      .returning();
+
+    return updated ? mapUser(updated) : null;
+  });
+}
+
+export async function deleteUserRecord(
+  id: string,
+  actorId: string
+): Promise<boolean> {
   const db = getDb();
 
-  const [profRows, serviceRows, clientRows, appointmentRows, transactionRows] =
+  if (id === actorId) {
+    throw new DomainError('No podés eliminar tu propia cuenta activa.', 400);
+  }
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(users).where(eq(users.id, id));
+    if (!existing) return false;
+
+    if (existing.role === 'admin' && existing.active) {
+      const otherAdmins = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.role, 'admin'),
+            eq(users.active, true),
+            ne(users.id, id)
+          )
+        );
+      if (otherAdmins.length === 0) {
+        throw new DomainError(
+          'Debe quedar al menos una cuenta Admin activa en el sistema.',
+          400
+        );
+      }
+    }
+
+    const deleted = await tx
+      .delete(users)
+      .where(eq(users.id, id))
+      .returning({ id: users.id });
+    return deleted.length > 0;
+  });
+}
+
+export async function fetchStudioSnapshot(
+  currentUser?: StudioUser
+): Promise<StudioSnapshot> {
+  const db = getDb();
+
+  const [userRows, serviceRows, clientRows, appointmentRows, transactionRows] =
     await Promise.all([
+      db.select().from(users).orderBy(asc(users.role), asc(users.displayName)),
       db
         .select()
-        .from(professionals)
-        .where(eq(professionals.active, true))
-        .orderBy(asc(professionals.name)),
-      db.select().from(services).orderBy(asc(services.category), asc(services.name)),
+        .from(services)
+        .orderBy(asc(services.category), asc(services.name)),
       db.select().from(clients).orderBy(desc(clients.createdAt)),
       db
         .select()
@@ -103,16 +337,57 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshot> {
         .orderBy(desc(transactions.date), desc(transactions.createdAt)),
     ]);
 
-  return {
+  const mappedUsers = userRows.map(mapUser);
+  const staff: StaffMember[] =
+    userRows.length > 0 ? userRows.map(mapStaff) : [...DEFAULT_STAFF];
+  const activeProfessionals = staff
+    .filter((m) => m.active && m.role !== 'admin')
+    .map((m) => m.displayName);
+
+  const fullSnapshot: StudioSnapshot = {
     professionals:
-      profRows.length > 0
-        ? profRows.map((p) => p.name)
+      activeProfessionals.length > 0
+        ? activeProfessionals
         : [...DEFAULT_PROFESSIONALS],
+    staff,
+    users: mappedUsers,
     services: serviceRows.map(mapService),
     clients: clientRows.map(mapClient),
     appointments: appointmentRows.map(mapAppointment),
     transactions: transactionRows.map(mapTransaction),
   };
+
+  return currentUser
+    ? filterSnapshotForUser(fullSnapshot, currentUser)
+    : fullSnapshot;
+}
+
+export async function fetchServiceById(id: string): Promise<Service | null> {
+  const db = getDb();
+  const [row] = await db.select().from(services).where(eq(services.id, id));
+  return row ? mapService(row) : null;
+}
+
+export async function fetchAppointmentById(
+  id: string
+): Promise<Appointment | null> {
+  const db = getDb();
+  const [row] = await db
+    .select()
+    .from(appointments)
+    .where(eq(appointments.id, id));
+  return row ? mapAppointment(row) : null;
+}
+
+export async function fetchTransactionById(
+  id: string
+): Promise<Transaction | null> {
+  const db = getDb();
+  const [row] = await db
+    .select()
+    .from(transactions)
+    .where(eq(transactions.id, id));
+  return row ? mapTransaction(row) : null;
 }
 
 export async function createServiceRecord(
@@ -318,7 +593,8 @@ export async function checkoutAppointmentRecord(
 
     const serviceName = serviceRow?.name ?? 'Servicio';
     const clientName = clientRow?.name ?? 'Clienta';
-    const category = (serviceRow?.category as TransactionCategory) ?? 'Manicura';
+    const category =
+      (serviceRow?.category as TransactionCategory) ?? 'Manicura';
 
     const [insertedTx] = await tx
       .insert(transactions)

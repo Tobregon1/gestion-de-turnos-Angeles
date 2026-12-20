@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { deleteClientRecord, updateClientRecord } from '@/db/queries';
-import { ensureDatabaseResponse, handleApiError } from '@/lib/api-helpers';
+import {
+  ensureDatabaseResponse,
+  handleApiError,
+  requireAdminUser,
+  requireAuthUser,
+} from '@/lib/api-helpers';
 import { clientInputSchema } from '@/lib/validators';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -8,6 +13,9 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function PATCH(request: Request, context: RouteContext) {
   const guard = ensureDatabaseResponse();
   if (guard) return guard;
+
+  const auth = await requireAuthUser();
+  if (auth.response) return auth.response;
 
   try {
     const { id } = await context.params;
@@ -29,6 +37,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 export async function DELETE(_request: Request, context: RouteContext) {
   const guard = ensureDatabaseResponse();
   if (guard) return guard;
+
+  const auth = await requireAdminUser();
+  if (auth.response) return auth.response;
 
   try {
     const { id } = await context.params;

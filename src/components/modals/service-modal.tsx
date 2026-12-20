@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
+import { getAllowedRubros } from '@/lib/permissions';
 import { serviceInputSchema } from '@/lib/validators';
 import { useStudioStore } from '@/store/studio-store';
 import type { Service, ServiceCategory } from '@/types/studio';
@@ -19,12 +20,17 @@ function ServiceModalForm({
   editing: Service | null;
   onClose: () => void;
 }) {
+  const currentUser = useStudioStore((s) => s.currentUser);
   const saveService = useStudioStore((s) => s.saveService);
 
+  const allowedRubros = getAllowedRubros(currentUser);
+  const defaultCategory: ServiceCategory =
+    editing?.category && allowedRubros.includes(editing.category)
+      ? editing.category
+      : allowedRubros[0] ?? 'Manicura';
+
   const [name, setName] = useState(editing?.name ?? '');
-  const [category, setCategory] = useState<ServiceCategory>(
-    editing?.category ?? 'Manicura'
-  );
+  const [category, setCategory] = useState<ServiceCategory>(defaultCategory);
   const [price, setPrice] = useState(editing ? String(editing.price) : '');
   const [duration, setDuration] = useState(
     editing ? String(editing.duration) : '60'
@@ -83,17 +89,21 @@ function ServiceModalForm({
 
       <div>
         <label htmlFor="srv-category" className={LABEL_CLASS}>
-          Categoría *
+          Rubro *
         </label>
         <select
           id="srv-category"
           required
           value={category}
+          disabled={allowedRubros.length <= 1}
           onChange={(e) => setCategory(e.target.value as ServiceCategory)}
-          className={INPUT_CLASS}
+          className={`${INPUT_CLASS} disabled:opacity-80`}
         >
-          <option value="Manicura">Manicura</option>
-          <option value="Peluquería">Peluquería</option>
+          {allowedRubros.map((rubro) => (
+            <option key={rubro} value={rubro}>
+              {rubro}
+            </option>
+          ))}
         </select>
       </div>
 

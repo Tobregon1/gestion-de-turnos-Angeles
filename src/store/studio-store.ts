@@ -4,21 +4,26 @@ import { toast } from 'sonner';
 import { create } from 'zustand';
 import { formatARS } from '@/lib/formatters';
 import { getStudioRepository } from '@/lib/repositories/studio-repository';
-import { DEFAULT_PROFESSIONALS } from '@/lib/seed-data';
+import { DEFAULT_PROFESSIONALS, DEFAULT_STAFF } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
   CheckoutFormInput,
   ClientFormInput,
+  CreateUserFormInput,
+  LoginFormInput,
   ServiceFormInput,
   TransactionFormInput,
+  UpdateUserFormInput,
 } from '@/lib/validators';
 import type {
   Appointment,
   AppointmentStatus,
   Client,
   Service,
+  StaffMember,
   StorageMode,
   StudioSnapshot,
+  StudioUser,
   Transaction,
 } from '@/types/studio';
 
@@ -29,13 +34,32 @@ interface ConfirmDialogState {
   onConfirm: (() => Promise<void> | void) | null;
 }
 
+function deriveStaffAndProfessionals(users: StudioUser[]): {
+  staff: StaffMember[];
+  professionals: string[];
+} {
+  const staff: StaffMember[] = users.map((u) => ({
+    id: u.id,
+    displayName: u.displayName,
+    role: u.role,
+    active: u.active,
+  }));
+  const professionals = staff
+    .filter((m) => m.active && m.role !== 'admin')
+    .map((m) => m.displayName);
+  return { staff, professionals };
+}
+
 interface StudioState {
   storageMode: StorageMode;
   hydrated: boolean;
   loading: boolean;
   error: string | null;
 
+  currentUser: StudioUser | null;
   professionals: string[];
+  staff: StaffMember[];
+  users: StudioUser[];
   services: Service[];
   clients: Client[];
   appointments: Appointment[];
@@ -62,13 +86,30 @@ interface StudioState {
   transactionModal: {
     open: boolean;
   };
+  userModal: {
+    open: boolean;
+    editingId: string | null;
+  };
   confirmModal: ConfirmDialogState;
 
-  // Inicialización
-  initialize: (mode: StorageMode, initialData?: StudioSnapshot | null) => Promise<void>;
+  // Inicialización y autenticación
+  initialize: (
+    mode: StorageMode,
+    initialUser?: StudioUser | null,
+    initialData?: StudioSnapshot | null
+  ) => Promise<void>;
+  login: (input: LoginFormInput) => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void>;
   resetDemoData: () => Promise<void>;
 
   // Acciones de dominio
+  saveUser: (
+    input: CreateUserFormInput | UpdateUserFormInput,
+    editingId?: string | null
+  ) => Promise<boolean>;
+  toggleUserActive: (user: StudioUser) => Promise<void>;
+  deleteUser: (id: string) => Promise<void>;
+
   saveAppointment: (
     input: AppointmentFormInput,
     editingId?: string | null
@@ -109,6 +150,8 @@ interface StudioState {
   closeClientModal: () => void;
   openTransactionModal: () => void;
   closeTransactionModal: () => void;
+  openUserModal: (editingId?: string | null) => void;
+  closeUserModal: () => void;
   openConfirmModal: (
     title: string,
     message: string,
@@ -123,7 +166,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   loading: false,
   error: null,
 
+  currentUser: null,
   professionals: [...DEFAULT_PROFESSIONALS],
+  staff: [...DEFAULT_STAFF],
+  users: [],
   services: [],
   clients: [],
   appointments: [],
@@ -134,32 +180,62 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   serviceModal: { open: false, editingId: null },
   clientModal: { open: false, editingId: null },
   transactionModal: { open: false },
+  userModal: { open: false, editingId: null },
   confirmModal: { open: false, title: '', message: '', onConfirm: null },
 
-  initialize: async (mode, initialData) => {
+  initialize: async (mode, initialUser, initialData) => {
     if (get().hydrated && get().storageMode === mode) return;
 
-    if (initialData) {
-      set({
-        storageMode: mode,
-        professionals: initialData.professionals,
-        services: initialData.services,
-        clients: initialData.clients,
-        appointments: initialData.appointments,
-        transactions: initialData.transactions,
-        hydrated: true,
-        loading: false,
-        error: null,
-      });
-      return;
+    if (mode === 'postgres') {
+      if (initialUser && initialData) {
+        set({
+          storageMode: mode,
+          currentUser: initialUser,
+          professionals: initialData.professionals,
+          staff: initialData.staff,
+          users: initialData.users ?? [],
+          services: initialData.services,
+          clients: initialData.clients,
+          appointments: initialData.appointments,
+          transactions: initialData.transactions,
+          hydrated: true,
+          loading: false,
+          error: null,
+        });
+        return;
+      }
+
+      if (!initialUser) {
+        set({
+          storageMode: mode,
+          currentUser: null,
+          hydrated: true,
+          loading: false,
+          error: null,
+        });
+        return;
+      }
     }
 
     set({ storageMode: mode, loading: true, error: null });
     try {
       const repo = getStudioRepository(mode);
+      const user = initialUser ?? (await repo.getCurrentUser());
+      if (!user) {
+        set({
+          currentUser: null,
+          hydrated: true,
+          loading: false,
+        });
+        return;
+      }
+
       const snapshot = await repo.loadSnapshot();
       set({
+        currentUser: user,
         professionals: snapshot.professionals,
+        staff: snapshot.staff,
+        users: snapshot.users ?? [],
         services: snapshot.services,
         clients: snapshot.clients,
         appointments: snapshot.appointments,
@@ -172,28 +248,188 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         error instanceof Error
           ? error.message
           : 'No se pudieron cargar los datos del estudio';
-      set({ loading: false, error: message, hydrated: true });
+      set({
+        currentUser: null,
+        loading: false,
+        error: message,
+        hydrated: true,
+      });
       toast.error(message);
     }
+  },
+
+  login: async (input) => {
+    const repo = getStudioRepository(get().storageMode);
+    set({ loading: true, error: null });
+    try {
+      const user = await repo.login(input);
+      const snapshot = await repo.loadSnapshot();
+      set({
+        currentUser: user,
+        professionals: snapshot.professionals,
+        staff: snapshot.staff,
+        users: snapshot.users ?? [],
+        services: snapshot.services,
+        clients: snapshot.clients,
+        appointments: snapshot.appointments,
+        transactions: snapshot.transactions,
+        hydrated: true,
+        loading: false,
+        error: null,
+      });
+      toast.success(`Bienvenida, ${user.displayName}`);
+      return { ok: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'No se pudo iniciar sesión';
+      set({ loading: false });
+      return { ok: false, error: message };
+    }
+  },
+
+  logout: async () => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      await repo.logout();
+    } catch {
+      // Limpia el estado local incluso si fallara el request
+    }
+    set({
+      currentUser: null,
+      professionals: [],
+      staff: [],
+      users: [],
+      services: [],
+      clients: [],
+      appointments: [],
+      transactions: [],
+      appointmentModal: { open: false, editingId: null },
+      checkoutModal: { open: false, appointmentId: null },
+      serviceModal: { open: false, editingId: null },
+      clientModal: { open: false, editingId: null },
+      transactionModal: { open: false },
+      userModal: { open: false, editingId: null },
+      confirmModal: { open: false, title: '', message: '', onConfirm: null },
+    });
+    toast.success('Sesión cerrada');
   },
 
   resetDemoData: async () => {
     const repo = getStudioRepository(get().storageMode);
     try {
-      const snapshot = await repo.resetDemoData();
-      set({
+      const { snapshot, user } = await repo.resetDemoData();
+      set((state) => ({
+        currentUser: user ?? state.currentUser,
         professionals: snapshot.professionals,
+        staff: snapshot.staff,
+        users: snapshot.users ?? [],
         services: snapshot.services,
         clients: snapshot.clients,
         appointments: snapshot.appointments,
         transactions: snapshot.transactions,
-      });
+      }));
       toast.success('Datos de ejemplo restaurados correctamente');
     } catch (error) {
       toast.error(
         error instanceof Error
           ? error.message
           : 'No se pudieron restaurar los datos'
+      );
+    }
+  },
+
+  saveUser: async (input, editingId) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      if (editingId) {
+        const updated = await repo.updateUser(
+          editingId,
+          input as UpdateUserFormInput
+        );
+        set((state) => {
+          const nextUsers = state.users.map((u) =>
+            u.id === editingId ? updated : u
+          );
+          const { staff, professionals } =
+            deriveStaffAndProfessionals(nextUsers);
+          return {
+            users: nextUsers,
+            staff,
+            professionals,
+            currentUser:
+              state.currentUser?.id === editingId ? updated : state.currentUser,
+            userModal: { open: false, editingId: null },
+          };
+        });
+        toast.success('Usuario actualizado');
+      } else {
+        const created = await repo.createUser(input as CreateUserFormInput);
+        set((state) => {
+          const nextUsers = [...state.users, created];
+          const { staff, professionals } =
+            deriveStaffAndProfessionals(nextUsers);
+          return {
+            users: nextUsers,
+            staff,
+            professionals,
+            userModal: { open: false, editingId: null },
+          };
+        });
+        toast.success(`Usuario @${created.username} creado`);
+      }
+      return true;
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Error al guardar el usuario'
+      );
+      return false;
+    }
+  },
+
+  toggleUserActive: async (user) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      const updated = await repo.updateUser(user.id, {
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        active: !user.active,
+        password: '',
+      });
+      set((state) => {
+        const nextUsers = state.users.map((u) =>
+          u.id === user.id ? updated : u
+        );
+        const { staff, professionals } = deriveStaffAndProfessionals(nextUsers);
+        return { users: nextUsers, staff, professionals };
+      });
+      toast.success(
+        updated.active
+          ? `Usuario @${updated.username} activado`
+          : `Usuario @${updated.username} desactivado`
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo actualizar el estado del usuario'
+      );
+    }
+  },
+
+  deleteUser: async (id) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      await repo.deleteUser(id);
+      set((state) => {
+        const nextUsers = state.users.filter((u) => u.id !== id);
+        const { staff, professionals } = deriveStaffAndProfessionals(nextUsers);
+        return { users: nextUsers, staff, professionals };
+      });
+      toast.success('Usuario eliminado');
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'No se pudo eliminar el usuario'
       );
     }
   },
@@ -448,6 +684,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   openTransactionModal: () => set({ transactionModal: { open: true } }),
   closeTransactionModal: () => set({ transactionModal: { open: false } }),
+
+  openUserModal: (editingId = null) =>
+    set({ userModal: { open: true, editingId: editingId ?? null } }),
+  closeUserModal: () =>
+    set({ userModal: { open: false, editingId: null } }),
 
   openConfirmModal: (title, message, onConfirm) =>
     set({ confirmModal: { open: true, title, message, onConfirm } }),

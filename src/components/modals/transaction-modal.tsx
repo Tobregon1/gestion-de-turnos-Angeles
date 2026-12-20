@@ -4,9 +4,14 @@ import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { getTodayISO } from '@/lib/formatters';
+import { getAllowedTransactionCategories } from '@/lib/permissions';
 import { transactionInputSchema } from '@/lib/validators';
 import { useStudioStore } from '@/store/studio-store';
-import type { PaymentMethod, TransactionType } from '@/types/studio';
+import type {
+  PaymentMethod,
+  TransactionCategory,
+  TransactionType,
+} from '@/types/studio';
 
 const INPUT_CLASS =
   'w-full px-4 py-2.5 rounded-2xl bg-beige-50/70 border border-beige-200 text-sm text-ink-primary focus:outline-none focus:border-blush-300 focus:bg-white transition-colors';
@@ -14,13 +19,19 @@ const LABEL_CLASS =
   'block text-xs font-semibold text-ink-secondary uppercase tracking-wider mb-1.5';
 
 function TransactionModalForm({ onClose }: { onClose: () => void }) {
+  const currentUser = useStudioStore((s) => s.currentUser);
   const createTransaction = useStudioStore((s) => s.createTransaction);
+
+  const allowedCategories = getAllowedTransactionCategories(currentUser);
 
   const [type, setType] = useState<TransactionType>('Ingreso');
   const [concept, setConcept] = useState('');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(getTodayISO());
   const [method, setMethod] = useState<PaymentMethod>('Efectivo');
+  const [category, setCategory] = useState<TransactionCategory>(
+    allowedCategories[0] ?? 'Otros'
+  );
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -34,6 +45,7 @@ function TransactionModalForm({ onClose }: { onClose: () => void }) {
       amount,
       date,
       method,
+      category,
     });
 
     if (!parsed.success) {
@@ -142,21 +154,47 @@ function TransactionModalForm({ onClose }: { onClose: () => void }) {
         </div>
       </div>
 
-      <div>
-        <label htmlFor="tx-method" className={LABEL_CLASS}>
-          Método de Pago *
-        </label>
-        <select
-          id="tx-method"
-          required
-          value={method}
-          onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-          className={INPUT_CLASS}
-        >
-          <option value="Efectivo">Efectivo</option>
-          <option value="Transferencia">Transferencia</option>
-          <option value="Tarjeta / Mercado Pago">Tarjeta / Mercado Pago</option>
-        </select>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label htmlFor="tx-method" className={LABEL_CLASS}>
+            Método de Pago *
+          </label>
+          <select
+            id="tx-method"
+            required
+            value={method}
+            onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+            className={INPUT_CLASS}
+          >
+            <option value="Efectivo">Efectivo</option>
+            <option value="Transferencia">Transferencia</option>
+            <option value="Tarjeta / Mercado Pago">
+              Tarjeta / Mercado Pago
+            </option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="tx-category" className={LABEL_CLASS}>
+            Rubro / Categoría *
+          </label>
+          <select
+            id="tx-category"
+            required
+            value={category}
+            disabled={allowedCategories.length <= 1}
+            onChange={(e) =>
+              setCategory(e.target.value as TransactionCategory)
+            }
+            className={`${INPUT_CLASS} disabled:opacity-80`}
+          >
+            {allowedCategories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <div className="pt-3 flex items-center justify-end gap-3">

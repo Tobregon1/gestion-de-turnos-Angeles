@@ -1,21 +1,38 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   integer,
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
-export const professionals = pgTable('professionals', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  specialty: text('specialty').notNull().default('Manicura'),
-  active: boolean('active').notNull().default(true),
-  createdAt: timestamp('created_at', { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: text('id').primaryKey(),
+    username: text('username').notNull(),
+    displayName: text('display_name').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    role: text('role').notNull().default('manicurista'), // 'admin' | 'manicurista' | 'peluquera' | 'ambos'
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('users_username_unique_idx').on(table.username),
+    index('users_role_idx').on(table.role),
+    index('users_active_idx').on(table.active),
+    check(
+      'users_role_check',
+      sql`${table.role} IN ('admin', 'manicurista', 'peluquera', 'ambos')`
+    ),
+  ]
+);
 
 export const services = pgTable(
   'services',
@@ -74,6 +91,8 @@ export const appointments = pgTable(
   (table) => [
     index('appointments_date_time_idx').on(table.date, table.time),
     index('appointments_status_idx').on(table.status),
+    index('appointments_client_id_idx').on(table.clientId),
+    index('appointments_service_id_idx').on(table.serviceId),
   ]
 );
 
@@ -97,5 +116,6 @@ export const transactions = pgTable(
   (table) => [
     index('transactions_date_idx').on(table.date),
     index('transactions_type_idx').on(table.type),
+    index('transactions_appointment_id_idx').on(table.appointmentId),
   ]
 );

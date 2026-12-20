@@ -1,12 +1,23 @@
+import { hashLocalPassword, verifyLocalPassword } from '@/lib/auth-local';
 import { BRAND } from '@/lib/brand';
 import { generateId, getTodayISO } from '@/lib/formatters';
-import { getSeedData } from '@/lib/seed-data';
+import {
+  canAccessRubro,
+  canAccessTransaction,
+  filterSnapshotForUser,
+  getAllowedTransactionCategories,
+  isAdmin,
+} from '@/lib/permissions';
+import { DEFAULT_USER_ACCOUNTS, getSeedData } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
   CheckoutFormInput,
   ClientFormInput,
+  CreateUserFormInput,
+  LoginFormInput,
   ServiceFormInput,
   TransactionFormInput,
+  UpdateUserFormInput,
 } from '@/lib/validators';
 import type {
   Appointment,
@@ -14,21 +25,35 @@ import type {
   CheckoutResult,
   Client,
   Service,
+  StaffMember,
   StorageMode,
   StudioSnapshot,
+  StudioUser,
   Transaction,
   TransactionCategory,
 } from '@/types/studio';
 
 const STORAGE_KEY = BRAND.storageKey;
+const USERS_STORAGE_KEY = 'angeles_users_v1';
+const SESSION_STORAGE_KEY = 'angeles_session_v1';
 const LEGACY_STORAGE_KEYS = [
   'aura_beauty_studio_data_v2',
   'aura_beauty_studio_data_v1',
 ];
 
+interface LocalStoredUser extends StudioUser {
+  passwordHash: string;
+}
+
 export interface StudioRepository {
+  getCurrentUser(): Promise<StudioUser | null>;
+  login(input: LoginFormInput): Promise<StudioUser>;
+  logout(): Promise<void>;
   loadSnapshot(): Promise<StudioSnapshot>;
-  resetDemoData(): Promise<StudioSnapshot>;
+  resetDemoData(): Promise<{ snapshot: StudioSnapshot; user: StudioUser | null }>;
+  createUser(input: CreateUserFormInput): Promise<StudioUser>;
+  updateUser(id: string, input: UpdateUserFormInput): Promise<StudioUser>;
+  deleteUser(id: string): Promise<void>;
   createAppointment(input: AppointmentFormInput): Promise<Appointment>;
   updateAppointment(
     id: string,
@@ -53,7 +78,127 @@ export interface StudioRepository {
   deleteTransaction(id: string): Promise<void>;
 }
 
-function readLocalSnapshot(): StudioSnapshot {
+function toPublicUser(user: LocalStoredUser): StudioUser {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    active: user.active,
+    createdAt: user.createdAt,
+  };
+}
+
+function toStaffMember(user: StudioUser): StaffMember {
+  return {
+    id: user.id,
+    displayName: user.displayName,
+    role: user.role,
+    active: user.active,
+  };
+}
+
+function buildSeedLocalUsers(): LocalStoredUser[] {
+  const createdAt = new Date().toISOString();
+  return DEFAULT_USER_ACCOUNTS.map((acc) => ({
+    id: acc.id,
+    username: acc.username,
+    displayName: acc.displayName,
+    role: acc.role,
+    active: acc.active,
+    createdAt,
+    passwordHash: hashLocalPassword(acc.demoPassword, `seed_${acc.id}`),
+  }));
+}
+
+function readLocalUsers(): LocalStoredUser[] {
+  if (typeof window === 'undefined') {
+    return buildSeedLocalUsers();
+  }
+
+  try {
+    const raw = window.localStorage.getItem(USERS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LocalStoredUser[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback al seed si localStorage estuviera corrupto
+  }
+
+  const seeded = buildSeedLocalUsers();
+  writeLocalUsers(seeded);
+  return seeded;
+}
+
+function writeLocalUsers(users: LocalStoredUser[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
+  } catch {
+    // Ignora errores de cuota en modo privado
+  }
+}
+
+function readLocalSessionUserId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { userId?: string };
+    return typeof parsed.userId === 'string' ? parsed.userId : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalSessionUserId(userId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!userId) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        SESSION_STORAGE_KEY,
+        JSON.stringify({ userId })
+      );
+    }
+  } catch {
+    // Ignora errores de cuota
+  }
+}
+
+function resolveLocalCurrentUser(): StudioUser | null {
+  const userId = readLocalSessionUserId();
+  if (!userId) return null;
+  const users = readLocalUsers();
+  const found = users.find((u) => u.id === userId && u.active);
+  if (!found) {
+    writeLocalSessionUserId(null);
+    return null;
+  }
+  return toPublicUser(found);
+}
+
+function requireLocalUser(): StudioUser {
+  const user = resolveLocalCurrentUser();
+  if (!user) {
+    throw new Error('Necesitás iniciar sesión para continuar');
+  }
+  return user;
+}
+
+function requireLocalAdmin(): StudioUser {
+  const user = requireLocalUser();
+  if (!isAdmin(user)) {
+    throw new Error('Solo las administradoras pueden realizar esta acción');
+  }
+  return user;
+}
+
+function readRawLocalSnapshot(): StudioSnapshot {
   if (typeof window === 'undefined') {
     return getSeedData();
   }
@@ -61,13 +206,17 @@ function readLocalSnapshot(): StudioSnapshot {
   try {
     const rawCurrent = window.localStorage.getItem(STORAGE_KEY);
     if (rawCurrent) {
-      return JSON.parse(rawCurrent) as StudioSnapshot;
+      return hydrateLocalUsersIntoSnapshot(
+        JSON.parse(rawCurrent) as StudioSnapshot
+      );
     }
 
     for (const legacyKey of LEGACY_STORAGE_KEYS) {
       const rawLegacy = window.localStorage.getItem(legacyKey);
       if (rawLegacy) {
-        const migrated = JSON.parse(rawLegacy) as StudioSnapshot;
+        const migrated = hydrateLocalUsersIntoSnapshot(
+          JSON.parse(rawLegacy) as StudioSnapshot
+        );
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
         return migrated;
       }
@@ -76,15 +225,40 @@ function readLocalSnapshot(): StudioSnapshot {
     // Fallback limpio a datos seed si el storage estuviera corrupto
   }
 
-  const seed = getSeedData();
+  const seed = hydrateLocalUsersIntoSnapshot(getSeedData());
   writeLocalSnapshot(seed);
   return seed;
+}
+
+function hydrateLocalUsersIntoSnapshot(
+  snapshot: StudioSnapshot
+): StudioSnapshot {
+  const localUsers = readLocalUsers().map(toPublicUser);
+  const staff = localUsers.map(toStaffMember);
+  const professionals = staff
+    .filter((m) => m.active && m.role !== 'admin')
+    .map((m) => m.displayName);
+
+  return {
+    ...snapshot,
+    users: localUsers,
+    staff,
+    professionals:
+      professionals.length > 0 ? professionals : snapshot.professionals ?? [],
+  };
 }
 
 function writeLocalSnapshot(snapshot: StudioSnapshot): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    const persisted = {
+      professionals: snapshot.professionals,
+      services: snapshot.services,
+      clients: snapshot.clients,
+      appointments: snapshot.appointments,
+      transactions: snapshot.transactions,
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
   } catch {
     // Ignora errores de cuota en modo privado
   }
@@ -92,18 +266,160 @@ function writeLocalSnapshot(snapshot: StudioSnapshot): void {
 
 function createLocalStudioRepository(): StudioRepository {
   return {
+    async getCurrentUser() {
+      return resolveLocalCurrentUser();
+    },
+
+    async login(input) {
+      const normalizedUsername = input.username.trim().toLowerCase();
+      const users = readLocalUsers();
+      const found = users.find((u) => u.username === normalizedUsername);
+
+      if (!found || !verifyLocalPassword(input.password, found.passwordHash)) {
+        throw new Error('Usuario o contraseña incorrectos');
+      }
+
+      if (!found.active) {
+        throw new Error(
+          'Tu usuario está desactivado. Contactá a una administradora.'
+        );
+      }
+
+      writeLocalSessionUserId(found.id);
+      return toPublicUser(found);
+    },
+
+    async logout() {
+      writeLocalSessionUserId(null);
+    },
+
     async loadSnapshot() {
-      return readLocalSnapshot();
+      const user = requireLocalUser();
+      const raw = readRawLocalSnapshot();
+      return filterSnapshotForUser(raw, user);
     },
 
     async resetDemoData() {
-      const seed = getSeedData();
+      requireLocalAdmin();
+      const seededUsers = buildSeedLocalUsers();
+      writeLocalUsers(seededUsers);
+      const seed = hydrateLocalUsersIntoSnapshot(getSeedData());
       writeLocalSnapshot(seed);
-      return seed;
+      const admin = seededUsers.find((u) => u.id === 'usr_admin') ?? seededUsers[0];
+      writeLocalSessionUserId(admin.id);
+      const publicAdmin = toPublicUser(admin);
+      return {
+        snapshot: filterSnapshotForUser(seed, publicAdmin),
+        user: publicAdmin,
+      };
+    },
+
+    async createUser(input) {
+      requireLocalAdmin();
+      const users = readLocalUsers();
+      const normalizedUsername = input.username.trim().toLowerCase();
+
+      if (users.some((u) => u.username === normalizedUsername)) {
+        throw new Error(`El usuario "@${normalizedUsername}" ya existe`);
+      }
+
+      const created: LocalStoredUser = {
+        id: generateId('usr'),
+        username: normalizedUsername,
+        displayName: input.displayName.trim(),
+        role: input.role,
+        active: input.active,
+        createdAt: new Date().toISOString(),
+        passwordHash: hashLocalPassword(input.password),
+      };
+
+      writeLocalUsers([...users, created]);
+      return toPublicUser(created);
+    },
+
+    async updateUser(id, input) {
+      const actor = requireLocalAdmin();
+      const users = readLocalUsers();
+      const existing = users.find((u) => u.id === id);
+      if (!existing) throw new Error('Usuario no encontrado');
+
+      if (id === actor.id && (!input.active || input.role !== 'admin')) {
+        throw new Error(
+          'No podés quitarte permisos de Admin ni desactivar tu propia cuenta.'
+        );
+      }
+
+      const wasActiveAdmin = existing.role === 'admin' && existing.active;
+      const willBeActiveAdmin = input.role === 'admin' && input.active;
+      if (wasActiveAdmin && !willBeActiveAdmin) {
+        const otherActiveAdmins = users.filter(
+          (u) => u.id !== id && u.role === 'admin' && u.active
+        );
+        if (otherActiveAdmins.length === 0) {
+          throw new Error(
+            'Debe quedar al menos una cuenta Admin activa en el sistema.'
+          );
+        }
+      }
+
+      const normalizedUsername = input.username.trim().toLowerCase();
+      if (
+        users.some((u) => u.id !== id && u.username === normalizedUsername)
+      ) {
+        throw new Error(`El usuario "@${normalizedUsername}" ya está en uso`);
+      }
+
+      const updated: LocalStoredUser = {
+        ...existing,
+        username: normalizedUsername,
+        displayName: input.displayName.trim(),
+        role: input.role,
+        active: input.active,
+        passwordHash:
+          input.password && input.password.length > 0
+            ? hashLocalPassword(input.password)
+            : existing.passwordHash,
+      };
+
+      writeLocalUsers(users.map((u) => (u.id === id ? updated : u)));
+      return toPublicUser(updated);
+    },
+
+    async deleteUser(id) {
+      const actor = requireLocalAdmin();
+      if (id === actor.id) {
+        throw new Error('No podés eliminar tu propia cuenta activa.');
+      }
+
+      const users = readLocalUsers();
+      const existing = users.find((u) => u.id === id);
+      if (!existing) throw new Error('Usuario no encontrado');
+
+      if (existing.role === 'admin' && existing.active) {
+        const otherActiveAdmins = users.filter(
+          (u) => u.id !== id && u.role === 'admin' && u.active
+        );
+        if (otherActiveAdmins.length === 0) {
+          throw new Error(
+            'Debe quedar al menos una cuenta Admin activa en el sistema.'
+          );
+        }
+      }
+
+      writeLocalUsers(users.filter((u) => u.id !== id));
     },
 
     async createAppointment(input) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const service = data.services.find((s) => s.id === input.serviceId);
+      if (!service) throw new Error('El servicio seleccionado no existe');
+      if (!canAccessRubro(user, service.category)) {
+        throw new Error(
+          `No tenés permisos para agendar turnos de ${service.category}`
+        );
+      }
+
       const created: Appointment = {
         id: generateId('apt'),
         clientId: input.clientId,
@@ -122,7 +438,25 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async updateAppointment(id, input) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = data.appointments.find((apt) => apt.id === id);
+      if (!existing) throw new Error('Turno no encontrado');
+
+      const existingService = data.services.find(
+        (s) => s.id === existing.serviceId
+      );
+      const nextService = data.services.find((s) => s.id === input.serviceId);
+      if (!nextService) throw new Error('El servicio seleccionado no existe');
+
+      if (
+        !isAdmin(user) &&
+        ((existingService && !canAccessRubro(user, existingService.category)) ||
+          !canAccessRubro(user, nextService.category))
+      ) {
+        throw new Error('No tenés permisos para editar turnos fuera de tu rubro');
+      }
+
       const updated: Appointment = {
         id,
         clientId: input.clientId,
@@ -143,22 +477,27 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async updateAppointmentStatus(id, status) {
-      const data = readLocalSnapshot();
-      let updated: Appointment | null = null;
-      data.appointments = data.appointments.map((apt) => {
-        if (apt.id === id) {
-          updated = { ...apt, status };
-          return updated;
-        }
-        return apt;
-      });
-      if (!updated) throw new Error('Turno no encontrado');
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = data.appointments.find((apt) => apt.id === id);
+      if (!existing) throw new Error('Turno no encontrado');
+
+      const service = data.services.find((s) => s.id === existing.serviceId);
+      if (!isAdmin(user) && (!service || !canAccessRubro(user, service.category))) {
+        throw new Error('No tenés permisos para modificar turnos fuera de tu rubro');
+      }
+
+      const updated: Appointment = { ...existing, status };
+      data.appointments = data.appointments.map((apt) =>
+        apt.id === id ? updated : apt
+      );
       writeLocalSnapshot(data);
       return updated;
     },
 
     async checkoutAppointment(id, input) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
       const existing = data.appointments.find((apt) => apt.id === id);
       if (!existing) throw new Error('Turno no encontrado');
 
@@ -166,6 +505,10 @@ function createLocalStudioRepository(): StudioRepository {
         data.clients.find((c) => c.id === existing.clientId) ?? null;
       const service =
         data.services.find((s) => s.id === existing.serviceId) ?? null;
+
+      if (!isAdmin(user) && (!service || !canAccessRubro(user, service.category))) {
+        throw new Error('No tenés permisos para cobrar turnos fuera de tu rubro');
+      }
 
       const updatedApt: Appointment = {
         ...existing,
@@ -211,13 +554,29 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async deleteAppointment(id) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = data.appointments.find((apt) => apt.id === id);
+      if (!existing) return;
+
+      const service = data.services.find((s) => s.id === existing.serviceId);
+      if (!isAdmin(user) && (!service || !canAccessRubro(user, service.category))) {
+        throw new Error('No tenés permisos para eliminar turnos fuera de tu rubro');
+      }
+
       data.appointments = data.appointments.filter((apt) => apt.id !== id);
       writeLocalSnapshot(data);
     },
 
     async createService(input) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      if (!canAccessRubro(user, input.category)) {
+        throw new Error(
+          `No tenés permisos para crear servicios en ${input.category}`
+        );
+      }
+
+      const data = readRawLocalSnapshot();
       const created: Service = {
         id: generateId('srv'),
         name: input.name,
@@ -232,7 +591,18 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async updateService(id, input) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = data.services.find((srv) => srv.id === id);
+      if (!existing) throw new Error('Servicio no encontrado');
+
+      if (
+        !canAccessRubro(user, existing.category) ||
+        !canAccessRubro(user, input.category)
+      ) {
+        throw new Error('No tenés permisos para editar servicios fuera de tu rubro');
+      }
+
       const updated: Service = {
         id,
         name: input.name,
@@ -249,13 +619,20 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async deleteService(id) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = data.services.find((srv) => srv.id === id);
+      if (!existing) return;
+      if (!canAccessRubro(user, existing.category)) {
+        throw new Error('No tenés permisos para eliminar servicios fuera de tu rubro');
+      }
       data.services = data.services.filter((srv) => srv.id !== id);
       writeLocalSnapshot(data);
     },
 
     async createClient(input) {
-      const data = readLocalSnapshot();
+      requireLocalUser();
+      const data = readRawLocalSnapshot();
       const created: Client = {
         id: generateId('cli'),
         name: input.name,
@@ -271,7 +648,8 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async updateClient(id, input) {
-      const data = readLocalSnapshot();
+      requireLocalUser();
+      const data = readRawLocalSnapshot();
       let updated: Client | null = null;
       data.clients = data.clients.map((cli) => {
         if (cli.id === id) {
@@ -292,13 +670,30 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async deleteClient(id) {
-      const data = readLocalSnapshot();
+      requireLocalAdmin();
+      const data = readRawLocalSnapshot();
       data.clients = data.clients.filter((cli) => cli.id !== id);
       writeLocalSnapshot(data);
     },
 
     async createTransaction(input) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const allowedCategories = getAllowedTransactionCategories(user);
+      const resolvedCategory: TransactionCategory =
+        input.category ??
+        (isAdmin(user)
+          ? input.type === 'Ingreso'
+            ? 'Otros'
+            : 'Egreso'
+          : allowedCategories[0]);
+
+      if (!resolvedCategory || !allowedCategories.includes(resolvedCategory)) {
+        throw new Error(
+          'No tenés permisos para registrar movimientos en esa categoría'
+        );
+      }
+
+      const data = readRawLocalSnapshot();
       const created: Transaction = {
         id: generateId('tx'),
         type: input.type,
@@ -306,8 +701,7 @@ function createLocalStudioRepository(): StudioRepository {
         amount: input.amount,
         date: input.date,
         method: input.method,
-        category:
-          input.category ?? (input.type === 'Ingreso' ? 'Otros' : 'Egreso'),
+        category: resolvedCategory,
         appointmentId: null,
       };
       data.transactions = [created, ...data.transactions];
@@ -316,7 +710,15 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async deleteTransaction(id) {
-      const data = readLocalSnapshot();
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = data.transactions.find((tx) => tx.id === id);
+      if (!existing) return;
+      if (!canAccessTransaction(user, existing)) {
+        throw new Error(
+          'No tenés permisos para eliminar movimientos fuera de tu rubro'
+        );
+      }
       data.transactions = data.transactions.filter((tx) => tx.id !== id);
       writeLocalSnapshot(data);
     },
@@ -345,6 +747,25 @@ async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
 function createApiStudioRepository(): StudioRepository {
   return {
+    async getCurrentUser() {
+      const res = await apiRequest<{ data: StudioUser | null }>('/api/auth/me', {
+        cache: 'no-store',
+      });
+      return res.data;
+    },
+
+    async login(input) {
+      const res = await apiRequest<{ data: StudioUser }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return res.data;
+    },
+
+    async logout() {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    },
+
     async loadSnapshot() {
       const res = await apiRequest<{ data: StudioSnapshot }>('/api/studio', {
         cache: 'no-store',
@@ -353,11 +774,36 @@ function createApiStudioRepository(): StudioRepository {
     },
 
     async resetDemoData() {
-      const res = await apiRequest<{ data: StudioSnapshot }>(
-        '/api/studio/reset',
-        { method: 'POST' }
+      const res = await apiRequest<{
+        data: StudioSnapshot;
+        user?: StudioUser | null;
+      }>('/api/studio/reset', { method: 'POST' });
+      return { snapshot: res.data, user: res.user ?? null };
+    },
+
+    async createUser(input) {
+      const res = await apiRequest<{ data: StudioUser }>('/api/users', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return res.data;
+    },
+
+    async updateUser(id, input) {
+      const res = await apiRequest<{ data: StudioUser }>(
+        `/api/users/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        }
       );
       return res.data;
+    },
+
+    async deleteUser(id) {
+      await apiRequest(`/api/users/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
     },
 
     async createAppointment(input) {

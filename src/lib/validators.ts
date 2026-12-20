@@ -2,6 +2,13 @@ import { z } from 'zod';
 
 export const serviceCategorySchema = z.enum(['Manicura', 'Peluquería']);
 
+export const userRoleSchema = z.enum([
+  'admin',
+  'manicurista',
+  'peluquera',
+  'ambos',
+]);
+
 export const appointmentStatusSchema = z.enum([
   'Confirmado',
   'En Atención',
@@ -24,6 +31,61 @@ export const transactionCategorySchema = z.enum([
   'Otros',
   'Egreso',
 ]);
+
+export const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3, 'El usuario debe tener al menos 3 caracteres')
+  .max(32, 'El usuario no puede superar 32 caracteres')
+  .regex(
+    /^[a-z0-9._-]+$/,
+    'Solo se permiten letras minúsculas, números, punto, guión o guión bajo'
+  );
+
+export const loginInputSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(2, 'Ingresá tu nombre de usuario'),
+  password: z.string().min(1, 'Ingresá tu contraseña'),
+});
+
+export const createUserInputSchema = z.object({
+  username: usernameSchema,
+  displayName: z
+    .string()
+    .trim()
+    .min(2, 'Ingresá un nombre visible')
+    .max(60, 'El nombre no puede superar 60 caracteres'),
+  password: z
+    .string()
+    .min(4, 'La contraseña debe tener al menos 4 caracteres')
+    .max(72, 'La contraseña es demasiado larga'),
+  role: userRoleSchema,
+  active: z.boolean().default(true),
+});
+
+export const updateUserInputSchema = z.object({
+  username: usernameSchema,
+  displayName: z
+    .string()
+    .trim()
+    .min(2, 'Ingresá un nombre visible')
+    .max(60, 'El nombre no puede superar 60 caracteres'),
+  password: z
+    .string()
+    .max(72, 'La contraseña es demasiado larga')
+    .optional()
+    .default('')
+    .refine(
+      (val) => val.length === 0 || val.length >= 4,
+      'Si cambiás la contraseña, debe tener al menos 4 caracteres'
+    ),
+  role: userRoleSchema,
+  active: z.boolean().default(true),
+});
 
 export const serviceInputSchema = z.object({
   name: z.string().trim().min(2, 'Ingresá un nombre de servicio'),
@@ -77,6 +139,9 @@ export const transactionInputSchema = z.object({
   category: transactionCategorySchema.optional(),
 });
 
+export type LoginFormInput = z.infer<typeof loginInputSchema>;
+export type CreateUserFormInput = z.infer<typeof createUserInputSchema>;
+export type UpdateUserFormInput = z.infer<typeof updateUserInputSchema>;
 export type ServiceFormInput = z.infer<typeof serviceInputSchema>;
 export type ClientFormInput = z.infer<typeof clientInputSchema>;
 export type AppointmentFormInput = z.infer<typeof appointmentInputSchema>;

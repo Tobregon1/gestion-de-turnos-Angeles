@@ -5,9 +5,11 @@ import {
   Database,
   HardDrive,
   LayoutDashboard,
+  LogOut,
   Plus,
   RotateCcw,
   Scissors,
+  ShieldCheck,
   Sparkles,
   Users,
   Wallet,
@@ -15,17 +17,21 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { RoleBadge } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/cn';
+import { getInitials } from '@/lib/formatters';
+import { canManageUsers, canResetDemo } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 
 export const NAV_ITEMS = [
-  { href: '/', label: 'Panel Principal', Icon: LayoutDashboard },
-  { href: '/agenda', label: 'Agenda y Turnos', Icon: CalendarHeart },
-  { href: '/servicios', label: 'Servicios y Precios', Icon: Scissors },
-  { href: '/clientas', label: 'Clientas', Icon: Users },
-  { href: '/finanzas', label: 'Caja y Finanzas', Icon: Wallet },
+  { href: '/', label: 'Panel Principal', Icon: LayoutDashboard, adminOnly: false },
+  { href: '/agenda', label: 'Agenda y Turnos', Icon: CalendarHeart, adminOnly: false },
+  { href: '/servicios', label: 'Servicios y Precios', Icon: Scissors, adminOnly: false },
+  { href: '/clientas', label: 'Clientas', Icon: Users, adminOnly: false },
+  { href: '/finanzas', label: 'Caja y Finanzas', Icon: Wallet, adminOnly: false },
+  { href: '/usuarios', label: 'Usuarios y Roles', Icon: ShieldCheck, adminOnly: true },
 ] as const;
 
 interface SidebarProps {
@@ -36,17 +42,28 @@ interface SidebarProps {
 export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const pathname = usePathname();
   const storageMode = useStudioStore((s) => s.storageMode);
+  const currentUser = useStudioStore((s) => s.currentUser);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
   const resetDemoData = useStudioStore((s) => s.resetDemoData);
+  const logout = useStudioStore((s) => s.logout);
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.adminOnly || canManageUsers(currentUser)
+  );
 
   const handleResetDemo = () => {
     onCloseMobile();
     openConfirmModal(
       'Restaurar datos de ejemplo',
-      'Se reiniciarán todos los turnos, clientas, servicios y movimientos de caja a los valores iniciales de demostración.',
+      'Se reiniciarán todos los turnos, clientas, servicios, movimientos de caja y usuarios a los valores iniciales de demostración.',
       resetDemoData
     );
+  };
+
+  const handleLogout = async () => {
+    onCloseMobile();
+    await logout();
   };
 
   return (
@@ -65,7 +82,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         )}
       >
-        <div>
+        <div className="overflow-y-auto">
           <div className="px-6 py-7 flex items-center justify-between border-b border-beige-100/80">
             <Link
               href="/"
@@ -108,7 +125,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           </div>
 
           <nav aria-label="Navegación principal" className="px-4 py-3 space-y-1.5">
-            {NAV_ITEMS.map(({ href, label, Icon }) => {
+            {visibleNavItems.map(({ href, label, Icon }) => {
               const isActive =
                 href === '/' ? pathname === '/' : pathname.startsWith(href);
 
@@ -137,57 +154,80 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           </nav>
         </div>
 
-        <div className="p-5 border-t border-beige-100/80 space-y-3">
-          <div className="bg-beige-50 rounded-2xl p-3.5 border border-beige-100 space-y-2.5">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-full bg-blush-100 text-blush-400 flex items-center justify-center font-serif font-semibold text-sm shrink-0">
-                {BRAND.monogram}
+        <div className="p-5 border-t border-beige-100/80 space-y-2.5">
+          {currentUser ? (
+            <div className="bg-beige-50 rounded-2xl p-3.5 border border-beige-100 space-y-2.5">
+              <div className="flex items-center gap-3">
+                <div
+                  className={cn(
+                    'w-9 h-9 rounded-full flex items-center justify-center font-serif font-semibold text-xs shrink-0',
+                    currentUser.role === 'admin'
+                      ? 'bg-ink-primary text-beige-50'
+                      : 'bg-blush-100 text-blush-400'
+                  )}
+                >
+                  {getInitials(currentUser.displayName)}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-ink-primary truncate">
+                    {currentUser.displayName}
+                  </p>
+                  <p className="text-[11px] text-ink-muted font-mono truncate">
+                    @{currentUser.username}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-ink-primary truncate">
-                  {BRAND.branchLabel}
-                </p>
-                <p className="text-[11px] text-ink-secondary truncate">
-                  {BRAND.currencyLabel}
-                </p>
+
+              <div className="flex items-center justify-between gap-2">
+                <RoleBadge role={currentUser.role} />
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold text-ink-secondary hover:text-rose-600 hover:bg-white transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Salir</span>
+                </button>
+              </div>
+
+              <div
+                title={
+                  storageMode === 'postgres'
+                    ? 'Conectado a PostgreSQL / Supabase vía Drizzle ORM'
+                    : 'Persistiendo en LocalStorage. Configurá DATABASE_URL en .env.local para conectar PostgreSQL / Supabase.'
+                }
+                className={cn(
+                  'flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border',
+                  storageMode === 'postgres'
+                    ? 'bg-emerald-50/80 border-emerald-200/70 text-emerald-700'
+                    : 'bg-white border-beige-200/80 text-ink-secondary'
+                )}
+              >
+                {storageMode === 'postgres' ? (
+                  <>
+                    <Database className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    <span className="truncate">PostgreSQL conectado</span>
+                  </>
+                ) : (
+                  <>
+                    <HardDrive className="w-3.5 h-3.5 shrink-0 text-blush-400" />
+                    <span className="truncate">Modo Local (DB lista)</span>
+                  </>
+                )}
               </div>
             </div>
+          ) : null}
 
-            <div
-              title={
-                storageMode === 'postgres'
-                  ? 'Conectado a PostgreSQL / Supabase vía Drizzle ORM'
-                  : 'Persistiendo en LocalStorage. Configurá DATABASE_URL en .env.local para conectar PostgreSQL / Supabase.'
-              }
-              className={cn(
-                'flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border',
-                storageMode === 'postgres'
-                  ? 'bg-emerald-50/80 border-emerald-200/70 text-emerald-700'
-                  : 'bg-white border-beige-200/80 text-ink-secondary'
-              )}
+          {canResetDemo(currentUser) ? (
+            <button
+              type="button"
+              onClick={handleResetDemo}
+              className="w-full py-2 px-3 rounded-xl text-xs text-ink-muted hover:text-ink-primary hover:bg-beige-50 flex items-center justify-center gap-2 transition-colors"
             >
-              {storageMode === 'postgres' ? (
-                <>
-                  <Database className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                  <span className="truncate">PostgreSQL conectado</span>
-                </>
-              ) : (
-                <>
-                  <HardDrive className="w-3.5 h-3.5 shrink-0 text-blush-400" />
-                  <span className="truncate">Modo Local (DB lista)</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleResetDemo}
-            className="w-full py-2 px-3 rounded-xl text-xs text-ink-muted hover:text-ink-primary hover:bg-beige-50 flex items-center justify-center gap-2 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Restaurar datos de ejemplo</span>
-          </button>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restaurar datos de ejemplo</span>
+            </button>
+          ) : null}
         </div>
       </aside>
     </>

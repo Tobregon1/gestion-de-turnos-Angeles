@@ -21,7 +21,8 @@ src/
 │   ├── servicios/page.tsx       # Servicios y Precios (/servicios)
 │   ├── clientas/page.tsx        # CRM de Clientas (/clientas)
 │   ├── finanzas/page.tsx        # Caja y Finanzas (/finanzas)
-│   └── api/                     # Endpoints REST validados con Zod + Drizzle ORM
+│   ├── usuarios/page.tsx        # Usuarios y Roles por Rubro (/usuarios, solo Admin)
+│   └── api/                     # Endpoints REST autenticados con RBAC por rubro + Zod + Drizzle ORM
 ├── components/
 │   ├── layout/                  # Sidebar, Header y StudioShell
 │   ├── features/                # Vistas de cada módulo + gráficos Recharts
@@ -52,9 +53,28 @@ npm run dev
 
 Abrí `http://localhost:3000`. Sin variables de entorno, el sistema detecta automáticamente que no hay `DATABASE_URL` y funciona en **Modo Local** guardando los cambios en `LocalStorage`.
 
+## Usuarios y Roles por Rubro
+
+El acceso funciona con **nombre de usuario y contraseña** administrados exclusivamente desde el rol **Admin** (`/usuarios`), tanto en Modo Local como en PostgreSQL:
+
+- **Admin (`admin`)**: acceso total a Manicura, Peluquería, Caja general, Clientas y gestión de usuarios/contraseñas.
+- **Manicurista (`manicurista`)**: acceso exclusivo a la sección **Manicura** (panel, agenda, servicios y caja del rubro).
+- **Peluquera (`peluquera`)**: acceso exclusivo a la sección **Peluquería** (panel, agenda, servicios y caja del rubro).
+- **Manicurista y Peluquera (`ambos`)**: acceso profesional a ambos rubros, sin gestión de usuarios ni caja general de administración.
+
+Cuentas iniciales de demostración (creadas por el seed y disponibles en Modo Local):
+
+| Usuario | Contraseña | Rol |
+| --- | --- | --- |
+| `admin` | `admin123` | Admin (todos los rubros) |
+| `valentina` | `123456` | Manicurista |
+| `sofia` | `123456` | Manicurista |
+| `camila` | `123456` | Peluquera |
+| `lucia` | `123456` | Peluquera |
+
 ## Conectar PostgreSQL / Supabase
 
-1. Copiá `.env.example` a `.env.local` y pegá tu `DATABASE_URL` (desde Supabase → *Settings → Database → Connection string*, o Neon).
+1. Copiá `.env.example` a `.env.local`, pegá tu `DATABASE_URL` y definí `SESSION_SECRET` para firmar las cookies de sesión.
 2. Creá las tablas usando Drizzle o el SQL Editor de Supabase:
    ```bash
    npm run db:push

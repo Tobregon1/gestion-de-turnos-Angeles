@@ -5,29 +5,36 @@ import { useMemo, useState } from 'react';
 import { CategoryBadge } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { formatARS } from '@/lib/formatters';
+import { canAccessService, getAllowedRubros } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type { ServiceCategory } from '@/types/studio';
 
-const CATEGORIES: Array<'Todos' | ServiceCategory> = [
-  'Todos',
-  'Manicura',
-  'Peluquería',
-];
-
 export function ServicesView() {
-  const services = useStudioStore((s) => s.services);
+  const currentUser = useStudioStore((s) => s.currentUser);
+  const allServices = useStudioStore((s) => s.services);
   const openServiceModal = useStudioStore((s) => s.openServiceModal);
   const deleteService = useStudioStore((s) => s.deleteService);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
+
+  const allowedRubros = getAllowedRubros(currentUser);
+  const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
+  const categoryTabs: Array<'Todos' | ServiceCategory> = singleRubro
+    ? [singleRubro]
+    : ['Todos', ...allowedRubros];
 
   const [categoryFilter, setCategoryFilter] = useState<
     'Todos' | ServiceCategory
   >('Todos');
 
+  const scopedServices = useMemo(
+    () => allServices.filter((srv) => canAccessService(currentUser, srv)),
+    [allServices, currentUser]
+  );
+
   const filtered = useMemo(() => {
-    if (categoryFilter === 'Todos') return services;
-    return services.filter((srv) => srv.category === categoryFilter);
-  }, [services, categoryFilter]);
+    if (singleRubro || categoryFilter === 'Todos') return scopedServices;
+    return scopedServices.filter((srv) => srv.category === categoryFilter);
+  }, [scopedServices, singleRubro, categoryFilter]);
 
   const handleDelete = (srvId: string) => {
     openConfirmModal(
@@ -40,22 +47,31 @@ export function ServicesView() {
   return (
     <div className="space-y-6 view-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="inline-flex bg-white p-1.5 rounded-2xl border border-beige-100 shadow-xs self-start">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategoryFilter(cat)}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                categoryFilter === cat
-                  ? 'bg-blush-50 text-blush-400'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
+        {singleRubro ? (
+          <div className="inline-flex items-center gap-2.5 bg-white px-4 py-2.5 rounded-2xl border border-beige-100 shadow-xs self-start">
+            <span className="text-xs font-medium text-ink-secondary">
+              Catálogo asignado:
+            </span>
+            <CategoryBadge category={singleRubro} />
+          </div>
+        ) : (
+          <div className="inline-flex bg-white p-1.5 rounded-2xl border border-beige-100 shadow-xs self-start">
+            {categoryTabs.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  categoryFilter === cat
+                    ? 'bg-blush-50 text-blush-400'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
 
         <Button onClick={() => openServiceModal()}>
           <Plus className="w-4 h-4" />

@@ -2,10 +2,23 @@
 
 import { Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import {
+  CategoryBadge,
+  TransactionCategoryBadge,
+} from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { formatARS, formatDateAR } from '@/lib/formatters';
+import {
+  canAccessTransaction,
+  getAllowedRubros,
+  getAllowedTransactionCategories,
+} from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
-import type { PaymentMethod, TransactionType } from '@/types/studio';
+import type {
+  PaymentMethod,
+  TransactionCategory,
+  TransactionType,
+} from '@/types/studio';
 
 const PAYMENT_METHODS: PaymentMethod[] = [
   'Efectivo',
@@ -20,13 +33,26 @@ const FILTER_TYPES: Array<'Todos' | TransactionType> = [
 ];
 
 export function FinancesView() {
-  const transactions = useStudioStore((s) => s.transactions);
+  const currentUser = useStudioStore((s) => s.currentUser);
+  const allTransactions = useStudioStore((s) => s.transactions);
   const openTransactionModal = useStudioStore((s) => s.openTransactionModal);
   const deleteTransaction = useStudioStore((s) => s.deleteTransaction);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
 
+  const allowedRubros = getAllowedRubros(currentUser);
+  const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
+  const allowedCategories = getAllowedTransactionCategories(currentUser);
+
   const [filterType, setFilterType] = useState<'Todos' | TransactionType>(
     'Todos'
+  );
+  const [filterCategory, setFilterCategory] = useState<
+    'Todos' | TransactionCategory
+  >('Todos');
+
+  const scopedTransactions = useMemo(
+    () => allTransactions.filter((tx) => canAccessTransaction(currentUser, tx)),
+    [allTransactions, currentUser]
   );
 
   const summary = useMemo(() => {
@@ -36,7 +62,7 @@ export function FinancesView() {
       PAYMENT_METHODS.map((m) => [m, 0])
     );
 
-    for (const tx of transactions) {
+    for (const tx of scopedTransactions) {
       const amount = Number(tx.amount);
       if (tx.type === 'Ingreso') {
         totalIn += amount;
@@ -58,12 +84,18 @@ export function FinancesView() {
       balance: totalIn - totalOut,
       methodTotals,
     };
-  }, [transactions]);
+  }, [scopedTransactions]);
 
   const filteredTransactions = useMemo(() => {
-    if (filterType === 'Todos') return transactions;
-    return transactions.filter((tx) => tx.type === filterType);
-  }, [transactions, filterType]);
+    return scopedTransactions.filter((tx) => {
+      const matchType = filterType === 'Todos' || tx.type === filterType;
+      const matchCat =
+        singleRubro !== null ||
+        filterCategory === 'Todos' ||
+        tx.category === filterCategory;
+      return matchType && matchCat;
+    });
+  }, [scopedTransactions, filterType, filterCategory, singleRubro]);
 
   const handleDelete = (txId: string) => {
     openConfirmModal(
@@ -75,11 +107,20 @@ export function FinancesView() {
 
   return (
     <div className="space-y-6 view-fade-in">
+      {singleRubro ? (
+        <div className="flex items-center justify-between bg-white rounded-3xl px-5 py-3.5 border border-beige-100 shadow-soft">
+          <p className="text-xs font-medium text-ink-secondary">
+            Mostrando únicamente movimientos de tu sección asignada
+          </p>
+          <CategoryBadge category={singleRubro} />
+        </div>
+      ) : null}
+
       {/* Resumen Financiero */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
           <p className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-            Ingresos Totales
+            {singleRubro ? `Ingresos • ${singleRubro}` : 'Ingresos Totales'}
           </p>
           <p className="font-serif text-3xl font-semibold text-emerald-700 mt-2 tabular-nums">
             {formatARS(summary.totalIn)}
@@ -88,7 +129,7 @@ export function FinancesView() {
 
         <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
           <p className="text-xs font-semibold uppercase tracking-wider text-ink-secondary">
-            Egresos Totales
+            {singleRubro ? `Egresos • ${singleRubro}` : 'Egresos Totales'}
           </p>
           <p className="font-serif text-3xl font-semibold text-rose-600 mt-2 tabular-nums">
             {formatARS(summary.totalOut)}
@@ -97,7 +138,7 @@ export function FinancesView() {
 
         <div className="bg-gradient-to-br from-blush-50 to-white rounded-3xl p-6 border border-blush-200/70 shadow-soft">
           <p className="text-xs font-semibold uppercase tracking-wider text-blush-400">
-            Balance Neto
+            {singleRubro ? `Balance • ${singleRubro}` : 'Balance Neto'}
           </p>
           <p className="font-serif text-3xl font-semibold text-ink-primary mt-2 tabular-nums">
             {formatARS(summary.balance)}
@@ -139,21 +180,43 @@ export function FinancesView() {
       {/* Historial de Movimientos */}
       <div className="bg-white rounded-3xl border border-beige-100 shadow-soft overflow-hidden">
         <div className="p-5 sm:px-6 border-b border-beige-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="inline-flex bg-beige-50 p-1 rounded-2xl border border-beige-100 self-start">
-            {FILTER_TYPES.map((type) => (
-              <button
-                key={type}
-                type="button"
-                onClick={() => setFilterType(type)}
-                className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-                  filterType === type
-                    ? 'bg-white text-ink-primary shadow-xs'
-                    : 'text-ink-secondary hover:text-ink-primary'
-                }`}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex bg-beige-50 p-1 rounded-2xl border border-beige-100 self-start">
+              {FILTER_TYPES.map((type) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => setFilterType(type)}
+                  className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                    filterType === type
+                      ? 'bg-white text-ink-primary shadow-xs'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {type === 'Todos' ? 'Todos' : `${type}s`}
+                </button>
+              ))}
+            </div>
+
+            {!singleRubro && allowedCategories.length > 1 ? (
+              <select
+                aria-label="Filtrar por rubro o categoría"
+                value={filterCategory}
+                onChange={(e) =>
+                  setFilterCategory(
+                    e.target.value as 'Todos' | TransactionCategory
+                  )
+                }
+                className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
               >
-                {type === 'Todos' ? 'Todos' : `${type}s`}
-              </button>
-            ))}
+                <option value="Todos">Rubro: Todos</option>
+                {allowedCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            ) : null}
           </div>
 
           <Button
@@ -172,6 +235,7 @@ export function FinancesView() {
               <tr className="bg-beige-50/60 text-[11px] uppercase tracking-wider text-ink-muted border-b border-beige-100">
                 <th className="py-3.5 px-6 font-semibold">Fecha</th>
                 <th className="py-3.5 px-6 font-semibold">Concepto</th>
+                <th className="py-3.5 px-6 font-semibold">Rubro</th>
                 <th className="py-3.5 px-6 font-semibold">Método</th>
                 <th className="py-3.5 px-6 font-semibold text-right">Monto</th>
                 <th className="py-3.5 px-4" />
@@ -181,7 +245,7 @@ export function FinancesView() {
               {filteredTransactions.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="py-10 text-center text-ink-secondary"
                   >
                     No hay movimientos registrados.
@@ -207,6 +271,9 @@ export function FinancesView() {
                         />
                         <span>{tx.concept}</span>
                       </div>
+                    </td>
+                    <td className="py-4 px-6 whitespace-nowrap">
+                      <TransactionCategoryBadge category={tx.category} />
                     </td>
                     <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap">
                       {tx.method}

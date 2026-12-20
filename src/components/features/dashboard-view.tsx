@@ -19,21 +19,33 @@ import {
 import { CategoryBadge, StatusBadge } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { formatARS, getOffsetDateISO, getTodayISO } from '@/lib/formatters';
+import {
+  canAccessAppointment,
+  canAccessService,
+  canAccessTransaction,
+  getAllowedRubros,
+  getUserSectionLabel,
+} from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type { Client, Service } from '@/types/studio';
 
 const DAY_NAMES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
 export function DashboardView() {
-  const appointments = useStudioStore((s) => s.appointments);
-  const transactions = useStudioStore((s) => s.transactions);
+  const currentUser = useStudioStore((s) => s.currentUser);
+  const allAppointments = useStudioStore((s) => s.appointments);
+  const allTransactions = useStudioStore((s) => s.transactions);
   const clients = useStudioStore((s) => s.clients);
-  const services = useStudioStore((s) => s.services);
+  const allServices = useStudioStore((s) => s.services);
+  const staff = useStudioStore((s) => s.staff);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
   const openCheckoutModal = useStudioStore((s) => s.openCheckoutModal);
 
   const today = getTodayISO();
   const currentMonthPrefix = today.slice(0, 7);
+  const allowedRubros = getAllowedRubros(currentUser);
+  const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
+  const sectionLabel = getUserSectionLabel(currentUser);
 
   const clientMap = useMemo(() => {
     const map = new Map<string, Client>();
@@ -43,9 +55,31 @@ export function DashboardView() {
 
   const serviceMap = useMemo(() => {
     const map = new Map<string, Service>();
-    for (const srv of services) map.set(srv.id, srv);
+    for (const srv of allServices) map.set(srv.id, srv);
     return map;
-  }, [services]);
+  }, [allServices]);
+
+  const staffByName = useMemo(() => {
+    return new Map(staff.map((m) => [m.displayName, m]));
+  }, [staff]);
+
+  const services = useMemo(
+    () => allServices.filter((s) => canAccessService(currentUser, s)),
+    [allServices, currentUser]
+  );
+
+  const appointments = useMemo(
+    () =>
+      allAppointments.filter((apt) =>
+        canAccessAppointment(currentUser, apt, serviceMap, staffByName)
+      ),
+    [allAppointments, currentUser, serviceMap, staffByName]
+  );
+
+  const transactions = useMemo(
+    () => allTransactions.filter((tx) => canAccessTransaction(currentUser, tx)),
+    [allTransactions, currentUser]
+  );
 
   const metrics = useMemo(() => {
     const todayAppointments = appointments
@@ -56,8 +90,14 @@ export function DashboardView() {
       (apt) => apt.status === 'Completado'
     ).length;
 
+    const completedTotalCount = appointments.filter(
+      (apt) => apt.status === 'Completado'
+    ).length;
+
     let todayIncome = 0;
     let monthIncome = 0;
+    let totalIncome = 0;
+    let incomeCount = 0;
     let manicuraIncome = 0;
     let peluqueriaIncome = 0;
     const incomeByDate = new Map<string, number>();
@@ -65,6 +105,8 @@ export function DashboardView() {
     for (const tx of transactions) {
       if (tx.type !== 'Ingreso') continue;
       const amt = Number(tx.amount);
+      totalIncome += amt;
+      incomeCount++;
       if (tx.date === today) todayIncome += amt;
       if (tx.date.startsWith(currentMonthPrefix)) monthIncome += amt;
       if (tx.category === 'Manicura') manicuraIncome += amt;
@@ -91,12 +133,17 @@ export function DashboardView() {
         ? Math.round((manicuraIncome / totalCatIncome) * 100)
         : 50;
     const peluqueriaPct = totalCatIncome > 0 ? 100 - manicuraPct : 50;
+    const averageTicket =
+      incomeCount > 0 ? Math.round(totalIncome / incomeCount) : 0;
 
     return {
       todayAppointments,
       completedTodayCount,
+      completedTotalCount,
       todayIncome,
       monthIncome,
+      totalIncome,
+      averageTicket,
       manicuraIncome,
       peluqueriaIncome,
       manicuraPct,
@@ -118,7 +165,7 @@ export function DashboardView() {
               {metrics.todayAppointments.length}
             </p>
             <p className="text-xs text-ink-muted mt-1">
-              {metrics.completedTodayCount} completados
+              {metrics.completedTodayCount} completados • {sectionLabel}
             </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-blush-50 text-blush-400 flex items-center justify-center shrink-0">
@@ -134,7 +181,9 @@ export function DashboardView() {
             <p className="font-serif text-2xl sm:text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
               {formatARS(metrics.todayIncome)}
             </p>
-            <p className="text-xs text-emerald-600 mt-1">Caja diaria activa</p>
+            <p className="text-xs text-emerald-600 mt-1">
+              {singleRubro ? `Caja ${singleRubro}` : 'Caja diaria activa'}
+            </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-beige-50 text-blush-400 flex items-center justify-center border border-beige-100 shrink-0">
             <Sparkles className="w-6 h-6" />
@@ -149,7 +198,11 @@ export function DashboardView() {
             <p className="font-serif text-2xl sm:text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
               {formatARS(metrics.monthIncome)}
             </p>
-            <p className="text-xs text-ink-muted mt-1">Acumulado mensual</p>
+            <p className="text-xs text-ink-muted mt-1">
+              {singleRubro
+                ? `Acumulado ${singleRubro}`
+                : 'Acumulado mensual'}
+            </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-blush-50 text-blush-400 flex items-center justify-center shrink-0">
             <TrendingUp className="w-6 h-6" />
@@ -178,7 +231,9 @@ export function DashboardView() {
           <div className="px-6 py-5 border-b border-beige-100 flex items-center justify-between">
             <div>
               <h3 className="font-serif text-lg font-semibold text-ink-primary">
-                Turnos de Hoy
+                {singleRubro
+                  ? `Turnos de Hoy — ${singleRubro}`
+                  : 'Turnos de Hoy'}
               </h3>
               <p className="text-xs text-ink-secondary">
                 Agenda ordenada por horario
@@ -199,7 +254,9 @@ export function DashboardView() {
                   <CalendarOff className="w-6 h-6" />
                 </div>
                 <p className="text-sm text-ink-secondary">
-                  No hay turnos agendados para hoy.
+                  {singleRubro
+                    ? `No hay turnos de ${singleRubro} agendados para hoy.`
+                    : 'No hay turnos agendados para hoy.'}
                 </p>
                 <button
                   type="button"
@@ -234,7 +291,9 @@ export function DashboardView() {
                             {client?.name ?? 'Clienta eliminada'}
                           </p>
                           <CategoryBadge
-                            category={service?.category ?? 'Manicura'}
+                            category={
+                              service?.category ?? singleRubro ?? 'Manicura'
+                            }
                           />
                         </div>
                         <p className="text-xs text-ink-secondary mt-0.5">
@@ -271,7 +330,7 @@ export function DashboardView() {
           </div>
         </div>
 
-        {/* Columna derecha: Ingresos Semanales + Rubros */}
+        {/* Columna derecha: Ingresos Semanales + Rubro(s) */}
         <div className="space-y-6">
           <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft">
             <div className="flex items-center justify-between mb-4">
@@ -279,50 +338,94 @@ export function DashboardView() {
                 <h3 className="font-serif text-lg font-semibold text-ink-primary">
                   Ingresos Semanales
                 </h3>
-                <p className="text-xs text-ink-secondary">Últimos 7 días</p>
+                <p className="text-xs text-ink-secondary">
+                  {singleRubro
+                    ? `Últimos 7 días • ${singleRubro}`
+                    : 'Últimos 7 días'}
+                </p>
               </div>
               <BarChart3 className="w-5 h-5 text-blush-300" />
             </div>
             <WeeklyIncomeChart data={metrics.last7Days} />
           </div>
 
-          <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft space-y-4">
-            <h3 className="font-serif text-lg font-semibold text-ink-primary">
-              Distribución por Rubro
-            </h3>
-            <div className="space-y-3">
-              <div>
-                <div className="flex justify-between text-xs font-medium mb-1.5">
-                  <span className="text-ink-primary">Manicura</span>
-                  <span className="text-blush-400 font-semibold tabular-nums">
-                    {metrics.manicuraPct}% ({formatARS(metrics.manicuraIncome)})
-                  </span>
+          {singleRubro ? (
+            <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-serif text-lg font-semibold text-ink-primary">
+                  Tu Sección
+                </h3>
+                <CategoryBadge category={singleRubro} />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-2xl bg-beige-50/80 border border-beige-100">
+                  <p className="text-[11px] font-medium text-ink-muted uppercase tracking-wider">
+                    Servicios
+                  </p>
+                  <p className="font-serif text-xl font-semibold text-ink-primary mt-1 tabular-nums">
+                    {services.length}
+                  </p>
                 </div>
-                <div className="w-full h-2.5 bg-beige-50 rounded-full overflow-hidden">
-                  <div
-                    style={{ width: `${metrics.manicuraPct}%` }}
-                    className="h-full bg-blush-300 rounded-full transition-[width] duration-500 ease-out"
-                  />
+                <div className="p-3.5 rounded-2xl bg-beige-50/80 border border-beige-100">
+                  <p className="text-[11px] font-medium text-ink-muted uppercase tracking-wider">
+                    Completados
+                  </p>
+                  <p className="font-serif text-xl font-semibold text-ink-primary mt-1 tabular-nums">
+                    {metrics.completedTotalCount}
+                  </p>
                 </div>
               </div>
 
-              <div>
-                <div className="flex justify-between text-xs font-medium mb-1.5">
-                  <span className="text-ink-primary">Peluquería</span>
-                  <span className="text-ink-secondary font-semibold tabular-nums">
-                    {metrics.peluqueriaPct}% (
-                    {formatARS(metrics.peluqueriaIncome)})
-                  </span>
+              <div className="p-3.5 rounded-2xl bg-blush-50/50 border border-blush-100 flex items-center justify-between">
+                <span className="text-xs font-medium text-ink-secondary">
+                  Ticket promedio
+                </span>
+                <span className="font-serif text-base font-semibold text-ink-primary tabular-nums">
+                  {formatARS(metrics.averageTicket)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft space-y-4">
+              <h3 className="font-serif text-lg font-semibold text-ink-primary">
+                Distribución por Rubro
+              </h3>
+              <div className="space-y-3">
+                <div>
+                  <div className="flex justify-between text-xs font-medium mb-1.5">
+                    <span className="text-ink-primary">Manicura</span>
+                    <span className="text-blush-400 font-semibold tabular-nums">
+                      {metrics.manicuraPct}% (
+                      {formatARS(metrics.manicuraIncome)})
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 bg-beige-50 rounded-full overflow-hidden">
+                    <div
+                      style={{ width: `${metrics.manicuraPct}%` }}
+                      className="h-full bg-blush-300 rounded-full transition-[width] duration-500 ease-out"
+                    />
+                  </div>
                 </div>
-                <div className="w-full h-2.5 bg-beige-50 rounded-full overflow-hidden">
-                  <div
-                    style={{ width: `${metrics.peluqueriaPct}%` }}
-                    className="h-full bg-beige-200 rounded-full transition-[width] duration-500 ease-out"
-                  />
+
+                <div>
+                  <div className="flex justify-between text-xs font-medium mb-1.5">
+                    <span className="text-ink-primary">Peluquería</span>
+                    <span className="text-ink-secondary font-semibold tabular-nums">
+                      {metrics.peluqueriaPct}% (
+                      {formatARS(metrics.peluqueriaIncome)})
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 bg-beige-50 rounded-full overflow-hidden">
+                    <div
+                      style={{ width: `${metrics.peluqueriaPct}%` }}
+                      className="h-full bg-beige-200 rounded-full transition-[width] duration-500 ease-out"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

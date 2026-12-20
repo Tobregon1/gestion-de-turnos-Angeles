@@ -13,6 +13,10 @@ import { useMemo, useState } from 'react';
 import { CategoryBadge, StatusBadge } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { formatARS, formatDateAR, getTodayISO } from '@/lib/formatters';
+import {
+  canAccessAppointment,
+  getAllowedRubros,
+} from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type {
   AppointmentStatus,
@@ -22,9 +26,11 @@ import type {
 } from '@/types/studio';
 
 export function AgendaView() {
+  const currentUser = useStudioStore((s) => s.currentUser);
   const appointments = useStudioStore((s) => s.appointments);
   const clients = useStudioStore((s) => s.clients);
   const services = useStudioStore((s) => s.services);
+  const staff = useStudioStore((s) => s.staff);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
   const openCheckoutModal = useStudioStore((s) => s.openCheckoutModal);
   const changeAppointmentStatus = useStudioStore(
@@ -32,6 +38,9 @@ export function AgendaView() {
   );
   const deleteAppointment = useStudioStore((s) => s.deleteAppointment);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
+
+  const allowedRubros = getAllowedRubros(currentUser);
+  const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
 
   const [filterDate, setFilterDate] = useState(getTodayISO);
   const [showAllDates, setShowAllDates] = useState(false);
@@ -54,13 +63,23 @@ export function AgendaView() {
     return map;
   }, [services]);
 
+  const staffByName = useMemo(() => {
+    return new Map(staff.map((m) => [m.displayName, m]));
+  }, [staff]);
+
   const filtered = useMemo(() => {
+    const userRubros = getAllowedRubros(currentUser);
+    const activeCategory =
+      userRubros.length === 1 ? userRubros[0] : filterCategory;
     return appointments
       .filter((apt) => {
+        if (!canAccessAppointment(currentUser, apt, serviceMap, staffByName)) {
+          return false;
+        }
         const srv = serviceMap.get(apt.serviceId);
         const matchDate = showAllDates || apt.date === filterDate;
         const matchCat =
-          filterCategory === 'Todos' || srv?.category === filterCategory;
+          activeCategory === 'Todos' || srv?.category === activeCategory;
         const matchStatus =
           filterStatus === 'Todos' || apt.status === filterStatus;
         return matchDate && matchCat && matchStatus;
@@ -70,7 +89,9 @@ export function AgendaView() {
       );
   }, [
     appointments,
+    currentUser,
     serviceMap,
+    staffByName,
     showAllDates,
     filterDate,
     filterCategory,
@@ -120,18 +141,30 @@ export function AgendaView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Filtrar por rubro"
-            value={filterCategory}
-            onChange={(e) =>
-              setFilterCategory(e.target.value as 'Todos' | ServiceCategory)
-            }
-            className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
-          >
-            <option value="Todos">Rubro: Todos</option>
-            <option value="Manicura">Manicura</option>
-            <option value="Peluquería">Peluquería</option>
-          </select>
+          {singleRubro ? (
+            <div className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 flex items-center gap-2">
+              <span className="text-xs font-medium text-ink-secondary">
+                Sección:
+              </span>
+              <CategoryBadge category={singleRubro} />
+            </div>
+          ) : (
+            <select
+              aria-label="Filtrar por rubro"
+              value={filterCategory}
+              onChange={(e) =>
+                setFilterCategory(e.target.value as 'Todos' | ServiceCategory)
+              }
+              className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
+            >
+              <option value="Todos">Rubro: Todos</option>
+              {allowedRubros.map((rubro) => (
+                <option key={rubro} value={rubro}>
+                  {rubro}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             aria-label="Filtrar por estado"
@@ -199,7 +232,9 @@ export function AgendaView() {
                         {client?.name ?? 'Clienta eliminada'}
                       </h4>
                       <CategoryBadge
-                        category={service?.category ?? 'Manicura'}
+                        category={
+                          service?.category ?? singleRubro ?? 'Manicura'
+                        }
                       />
                       <StatusBadge status={apt.status} />
                     </div>
@@ -216,7 +251,9 @@ export function AgendaView() {
                       <UserCheck className="w-3.5 h-3.5 text-blush-300 shrink-0" />
                       <span>{apt.professional}</span>
                       {apt.notes ? (
-                        <span className="italic">• &ldquo;{apt.notes}&rdquo;</span>
+                        <span className="italic">
+                          • &ldquo;{apt.notes}&rdquo;
+                        </span>
                       ) : null}
                     </p>
                   </div>

@@ -8,13 +8,17 @@ import {
   formatARS,
   getInitials,
 } from '@/lib/formatters';
+import { canDeleteClient } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 
 export function ClientsView() {
+  const currentUser = useStudioStore((s) => s.currentUser);
   const clients = useStudioStore((s) => s.clients);
   const openClientModal = useStudioStore((s) => s.openClientModal);
   const deleteClient = useStudioStore((s) => s.deleteClient);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
+
+  const allowDelete = canDeleteClient(currentUser);
 
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -115,15 +119,17 @@ export function ClientsView() {
                     >
                       <Pencil className="w-4 h-4" />
                     </Button>
-                    <Button
-                      variant="danger"
-                      size="icon"
-                      title="Eliminar"
-                      aria-label={`Eliminar ${cli.name}`}
-                      onClick={() => handleDelete(cli.id)}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </Button>
+                    {allowDelete ? (
+                      <Button
+                        variant="danger"
+                        size="icon"
+                        title="Eliminar"
+                        aria-label={`Eliminar ${cli.name}`}
+                        onClick={() => handleDelete(cli.id)}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
 

@@ -1,12 +1,85 @@
 import { getOffsetDateISO, getTodayISO } from '@/lib/formatters';
-import type { StudioSnapshot } from '@/types/studio';
+import type {
+  StaffMember,
+  StudioSnapshot,
+  StudioUser,
+  UserRole,
+} from '@/types/studio';
 
-export const DEFAULT_PROFESSIONALS: string[] = [
-  'Valentina (Manicura)',
-  'Sofía (Manicura)',
-  'Camila (Peluquería)',
-  'Lucía (Colorista)',
+export interface SeedUserAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+  demoPassword: string;
+}
+
+export const DEFAULT_USER_ACCOUNTS: SeedUserAccount[] = [
+  {
+    id: 'usr_admin',
+    username: 'admin',
+    displayName: 'Ángeles (Admin)',
+    role: 'admin',
+    active: true,
+    demoPassword: 'admin123',
+  },
+  {
+    id: 'usr_valentina',
+    username: 'valentina',
+    displayName: 'Valentina (Manicura)',
+    role: 'manicurista',
+    active: true,
+    demoPassword: '123456',
+  },
+  {
+    id: 'usr_sofia',
+    username: 'sofia',
+    displayName: 'Sofía (Manicura)',
+    role: 'manicurista',
+    active: true,
+    demoPassword: '123456',
+  },
+  {
+    id: 'usr_camila',
+    username: 'camila',
+    displayName: 'Camila (Peluquería)',
+    role: 'peluquera',
+    active: true,
+    demoPassword: '123456',
+  },
+  {
+    id: 'usr_lucia',
+    username: 'lucia',
+    displayName: 'Lucía (Colorista)',
+    role: 'peluquera',
+    active: true,
+    demoPassword: '123456',
+  },
 ];
+
+export const DEFAULT_STAFF: StaffMember[] = DEFAULT_USER_ACCOUNTS.map(
+  ({ id, displayName, role, active }) => ({
+    id,
+    displayName,
+    role,
+    active,
+  })
+);
+
+export const DEFAULT_USERS: StudioUser[] = DEFAULT_USER_ACCOUNTS.map(
+  ({ id, username, displayName, role, active }) => ({
+    id,
+    username,
+    displayName,
+    role,
+    active,
+  })
+);
+
+export const DEFAULT_PROFESSIONALS: string[] = DEFAULT_USER_ACCOUNTS.filter(
+  (u) => u.role !== 'admin' && u.active
+).map((u) => u.displayName);
 
 export function getSeedData(): StudioSnapshot {
   const today = getTodayISO();
@@ -17,6 +90,8 @@ export function getSeedData(): StudioSnapshot {
 
   return {
     professionals: [...DEFAULT_PROFESSIONALS],
+    staff: DEFAULT_STAFF.map((member) => ({ ...member })),
+    users: DEFAULT_USERS.map((user) => ({ ...user })),
     services: [
       {
         id: 'srv_1',

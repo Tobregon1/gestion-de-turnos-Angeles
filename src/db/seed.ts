@@ -1,32 +1,37 @@
-import { getSeedData } from '@/lib/seed-data';
+import { hashPasswordServer } from '@/lib/auth-server';
+import { DEFAULT_USER_ACCOUNTS, getSeedData } from '@/lib/seed-data';
 import { getDb } from './index';
 import {
   appointments,
   clients,
-  professionals,
   services,
   transactions,
+  users,
 } from './schema';
 
 export async function resetAndSeedDatabase(): Promise<void> {
   const db = getDb();
   const seed = getSeedData();
 
+  const hashedAccounts = await Promise.all(
+    DEFAULT_USER_ACCOUNTS.map(async (account) => ({
+      id: account.id,
+      username: account.username,
+      displayName: account.displayName,
+      passwordHash: await hashPasswordServer(account.demoPassword),
+      role: account.role,
+      active: account.active,
+    }))
+  );
+
   await db.transaction(async (tx) => {
     await tx.delete(transactions);
     await tx.delete(appointments);
     await tx.delete(clients);
     await tx.delete(services);
-    await tx.delete(professionals);
+    await tx.delete(users);
 
-    await tx.insert(professionals).values(
-      seed.professionals.map((name, index) => ({
-        id: `prof_${index + 1}`,
-        name,
-        specialty: name.includes('Manicura') ? 'Manicura' : 'Peluquería',
-        active: true,
-      }))
-    );
+    await tx.insert(users).values(hashedAccounts);
 
     await tx.insert(services).values(
       seed.services.map((srv) => ({
@@ -89,7 +94,9 @@ const isCliExecution =
 if (isCliExecution) {
   resetAndSeedDatabase()
     .then(() => {
-      console.log('✓ Angeles: base de datos inicializada con datos de ejemplo.');
+      console.log(
+        '✓ Angeles: base de datos inicializada con usuarios y datos de ejemplo.'
+      );
       process.exit(0);
     })
     .catch((err) => {

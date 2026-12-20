@@ -1,5 +1,7 @@
 export type ServiceCategory = 'Manicura' | 'Peluquería';
 
+export type UserRole = 'admin' | 'manicurista' | 'peluquera' | 'ambos';
+
 export type AppointmentStatus =
   | 'Confirmado'
   | 'En Atención'
@@ -21,6 +23,22 @@ export type TransactionCategory =
   | 'Egreso';
 
 export type StorageMode = 'postgres' | 'local';
+
+export interface StudioUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+  createdAt?: string;
+}
+
+export interface StaffMember {
+  id: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+}
 
 export interface Service {
   id: string;
@@ -67,6 +85,8 @@ export interface Transaction {
 
 export interface StudioSnapshot {
   professionals: string[];
+  staff: StaffMember[];
+  users?: StudioUser[];
   services: Service[];
   clients: Client[];
   appointments: Appointment[];
