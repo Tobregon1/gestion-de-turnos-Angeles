@@ -121,6 +121,8 @@ export interface PublicBookingCatalog {
   busySlots: BusySlot[];
 }
 
+export type PublicBookingMode = ServiceCategory | 'Ambas';
+
 export interface PublicBookingRecord {
   id: string;
   bookingCode: string;
@@ -134,4 +136,9 @@ export interface PublicBookingRecord {
   status: AppointmentStatus;
   clientName: string;
   notes: string;
+}
+
+export interface PublicBookingResult {
+  groupCode: string;
+  bookings: PublicBookingRecord[];
 }

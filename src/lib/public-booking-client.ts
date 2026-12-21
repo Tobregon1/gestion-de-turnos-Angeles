@@ -1,5 +1,6 @@
 import {
   generateBookingCode,
+  intervalsOverlap,
   phonesMatch,
   timeToMinutes,
 } from '@/lib/availability';
@@ -8,14 +9,15 @@ import { generateId, getTodayISO } from '@/lib/formatters';
 import { getRoleRubros } from '@/lib/permissions';
 import { DEFAULT_STAFF, getSeedData } from '@/lib/seed-data';
 import type {
-  PublicBookingCreateInput,
   PublicBookingLookupInput,
+  PublicBookingRequestInput,
 } from '@/lib/validators';
 import type {
   Appointment,
   Client,
   PublicBookingCatalog,
   PublicBookingRecord,
+  PublicBookingResult,
   ServiceCategory,
   StaffMember,
   StorageMode,
@@ -107,8 +109,10 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export interface PublicBookingClient {
   fetchCatalog(): Promise<PublicBookingCatalog>;
-  createBooking(input: PublicBookingCreateInput): Promise<PublicBookingRecord>;
-  lookupBooking(input: PublicBookingLookupInput): Promise<PublicBookingRecord>;
+  createBooking(input: PublicBookingRequestInput): Promise<PublicBookingResult>;
+  lookupBookings(
+    input: PublicBookingLookupInput
+  ): Promise<PublicBookingRecord[]>;
   cancelBooking(input: PublicBookingLookupInput): Promise<PublicBookingRecord>;
 }
 
@@ -123,24 +127,29 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
         return res.data;
       },
       async createBooking(input) {
-        const res = await apiJson<{ data: PublicBookingRecord }>(
-          '/api/public/booking',
-          {
-            method: 'POST',
-            body: JSON.stringify(input),
-          }
-        );
-        return res.data;
+        const res = await apiJson<{
+          data: PublicBookingRecord;
+          groupCode?: string;
+          bookings?: PublicBookingRecord[];
+        }>('/api/public/booking', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        });
+        const bookings = res.bookings ?? [res.data];
+        return {
+          groupCode: res.groupCode ?? bookings[0]?.bookingCode ?? '',
+          bookings,
+        };
       },
-      async lookupBooking(input) {
-        const res = await apiJson<{ data: PublicBookingRecord }>(
-          '/api/public/booking/lookup',
-          {
-            method: 'POST',
-            body: JSON.stringify(input),
-          }
-        );
-        return res.data;
+      async lookupBookings(input) {
+        const res = await apiJson<{
+          data: PublicBookingRecord;
+          bookings?: PublicBookingRecord[];
+        }>('/api/public/booking/lookup', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        });
+        return res.bookings ?? [res.data];
       },
       async cancelBooking(input) {
         const res = await apiJson<{ data: PublicBookingRecord }>(
@@ -182,46 +191,87 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
         throw new Error('No se pueden solicitar turnos en fechas pasadas.');
       }
 
+      const rawItems =
+        'items' in input
+          ? input.items
+          : [
+              {
+                serviceId: input.serviceId,
+                professional: input.professional,
+                time: input.time,
+              },
+            ];
+
       const data = readLocalData();
       const staff = readLocalStaff();
 
-      const service = data.services.find((s) => s.id === input.serviceId);
-      if (!service) {
-        throw new Error('El servicio seleccionado no está disponible.');
-      }
+      const resolvedItems = rawItems
+        .map((item) => {
+          const service = data.services.find((s) => s.id === item.serviceId);
+          if (!service) {
+            throw new Error(
+              'Uno de los servicios seleccionados no está disponible.'
+            );
+          }
 
-      const matchedProf = staff.find(
-        (m) =>
-          m.displayName.trim().toLowerCase() ===
-            input.professional.trim().toLowerCase() &&
-          getRoleRubros(m.role).includes(service.category)
-      );
-      if (!matchedProf) {
-        throw new Error(
-          'La profesional seleccionada no está disponible para este rubro.'
-        );
-      }
+          const matchedProf = staff.find(
+            (m) =>
+              m.displayName.trim().toLowerCase() ===
+                item.professional.trim().toLowerCase() &&
+              getRoleRubros(m.role).includes(service.category)
+          );
+          if (!matchedProf) {
+            throw new Error(
+              `La profesional seleccionada no está disponible para ${service.category}.`
+            );
+          }
 
-      const candStart = timeToMinutes(input.time);
-      const candEnd = candStart + Math.max(15, service.duration);
-      const hasConflict = data.appointments.some((apt) => {
-        if (apt.status === 'Cancelado') return false;
-        if (apt.date !== input.date) return false;
+          return {
+            service,
+            professionalName: matchedProf.displayName,
+            time: item.time,
+          };
+        })
+        .toSorted((a, b) => a.time.localeCompare(b.time));
+
+      if (resolvedItems.length === 2) {
+        const [first, second] = resolvedItems;
         if (
-          apt.professional.trim().toLowerCase() !==
-          matchedProf.displayName.trim().toLowerCase()
+          intervalsOverlap(
+            first.time,
+            first.service.duration,
+            second.time,
+            second.service.duration
+          )
         ) {
-          return false;
+          throw new Error(
+            'Los horarios elegidos para Manicura y Peluquería se superponen. Elegí horarios consecutivos o separados.'
+          );
         }
-        const aptStart = timeToMinutes(apt.time);
-        const aptEnd = aptStart + Math.max(15, apt.duration);
-        return candStart < aptEnd && aptStart < candEnd;
-      });
+      }
 
-      if (hasConflict) {
-        throw new Error(
-          'Ese horario acaba de ocuparse. Por favor elegí otro horario disponible.'
-        );
+      for (const item of resolvedItems) {
+        const candStart = timeToMinutes(item.time);
+        const candEnd = candStart + Math.max(15, item.service.duration);
+        const hasConflict = data.appointments.some((apt) => {
+          if (apt.status === 'Cancelado') return false;
+          if (apt.date !== input.date) return false;
+          if (
+            apt.professional.trim().toLowerCase() !==
+            item.professionalName.trim().toLowerCase()
+          ) {
+            return false;
+          }
+          const aptStart = timeToMinutes(apt.time);
+          const aptEnd = aptStart + Math.max(15, apt.duration);
+          return candStart < aptEnd && aptStart < candEnd;
+        });
+
+        if (hasConflict) {
+          throw new Error(
+            `El horario de las ${item.time} para ${item.service.category} acaba de ocuparse. Por favor elegí otro horario disponible.`
+          );
+        }
       }
 
       let client = data.clients.find((c) => phonesMatch(c.phone, input.phone));
@@ -239,71 +289,102 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
         client = createdClient;
       }
 
-      let bookingCode = generateBookingCode();
-      while (data.appointments.some((a) => a.bookingCode === bookingCode)) {
-        bookingCode = generateBookingCode();
+      let groupCode = generateBookingCode();
+      while (
+        data.appointments.some(
+          (a) =>
+            a.bookingCode === groupCode ||
+            a.bookingCode?.startsWith(`${groupCode}-`)
+        )
+      ) {
+        groupCode = generateBookingCode();
       }
 
-      const createdApt: Appointment = {
-        id: generateId('apt'),
-        clientId: client.id,
-        serviceId: service.id,
-        price: service.price,
-        duration: service.duration,
-        date: input.date,
-        time: input.time,
-        professional: matchedProf.displayName,
-        status: 'Confirmado',
-        notes: input.notes.trim(),
-        source: 'web',
-        bookingCode,
-      };
+      const bookings: PublicBookingRecord[] = [];
+      const newApts: Appointment[] = [];
 
-      data.appointments = [...data.appointments, createdApt];
+      for (let index = 0; index < resolvedItems.length; index++) {
+        const item = resolvedItems[index];
+        const bookingCode =
+          resolvedItems.length > 1 ? `${groupCode}-${index + 1}` : groupCode;
+
+        const createdApt: Appointment = {
+          id: generateId('apt'),
+          clientId: client.id,
+          serviceId: item.service.id,
+          price: item.service.price,
+          duration: item.service.duration,
+          date: input.date,
+          time: item.time,
+          professional: item.professionalName,
+          status: 'Confirmado',
+          notes: input.notes.trim(),
+          source: 'web',
+          bookingCode,
+        };
+        newApts.push(createdApt);
+        bookings.push({
+          id: createdApt.id,
+          bookingCode,
+          serviceName: item.service.name,
+          serviceCategory: item.service.category,
+          professional: createdApt.professional,
+          date: createdApt.date,
+          time: createdApt.time,
+          duration: createdApt.duration,
+          price: createdApt.price,
+          status: createdApt.status,
+          clientName: client.name,
+          notes: createdApt.notes,
+        });
+      }
+
+      data.appointments = [...data.appointments, ...newApts];
       writeLocalData(data);
 
-      return {
-        id: createdApt.id,
-        bookingCode,
-        serviceName: service.name,
-        serviceCategory: service.category,
-        professional: createdApt.professional,
-        date: createdApt.date,
-        time: createdApt.time,
-        duration: createdApt.duration,
-        price: createdApt.price,
-        status: createdApt.status,
-        clientName: client.name,
-        notes: createdApt.notes,
-      };
+      return { groupCode, bookings };
     },
 
-    async lookupBooking(input) {
+    async lookupBookings(input) {
       const data = readLocalData();
       const code = input.bookingCode.trim().toUpperCase();
-      const apt = data.appointments.find((a) => a.bookingCode === code);
-      if (!apt) {
+      const matchedApts = data.appointments
+        .filter(
+          (a) =>
+            a.bookingCode === code ||
+            a.bookingCode?.startsWith(`${code}-`)
+        )
+        .toSorted((a, b) =>
+          `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
+        );
+
+      const records: PublicBookingRecord[] = [];
+      for (const apt of matchedApts) {
+        const client = data.clients.find((c) => c.id === apt.clientId);
+        if (!client || !phonesMatch(client.phone, input.phone)) continue;
+        const service = data.services.find((s) => s.id === apt.serviceId);
+        records.push({
+          id: apt.id,
+          bookingCode: apt.bookingCode ?? code,
+          serviceName: service?.name ?? 'Servicio',
+          serviceCategory:
+            (service?.category as ServiceCategory) ?? 'Manicura',
+          professional: apt.professional,
+          date: apt.date,
+          time: apt.time,
+          duration: apt.duration,
+          price: apt.price,
+          status: apt.status,
+          clientName: client.name,
+          notes: apt.notes,
+        });
+      }
+
+      if (records.length === 0) {
         throw new Error('No encontramos un turno con ese código y WhatsApp.');
       }
-      const client = data.clients.find((c) => c.id === apt.clientId);
-      if (!client || !phonesMatch(client.phone, input.phone)) {
-        throw new Error('No encontramos un turno con ese código y WhatsApp.');
-      }
-      const service = data.services.find((s) => s.id === apt.serviceId);
-      return {
-        id: apt.id,
-        bookingCode: code,
-        serviceName: service?.name ?? 'Servicio',
-        serviceCategory: (service?.category as ServiceCategory) ?? 'Manicura',
-        professional: apt.professional,
-        date: apt.date,
-        time: apt.time,
-        duration: apt.duration,
-        price: apt.price,
-        status: apt.status,
-        clientName: client.name,
-        notes: apt.notes,
-      };
+
+      return records;
     },
 
     async cancelBooking(input) {

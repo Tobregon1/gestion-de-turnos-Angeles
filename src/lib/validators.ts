@@ -140,6 +140,12 @@ export const transactionInputSchema = z.object({
   category: transactionCategorySchema.optional(),
 });
 
+export const publicBookingItemSchema = z.object({
+  serviceId: z.string().min(1, 'Seleccioná un servicio'),
+  professional: z.string().trim().min(2, 'Seleccioná una profesional'),
+  time: z.string().regex(/^\d{2}:\d{2}$/, 'Horario inválido (HH:mm)'),
+});
+
 export const publicBookingCreateSchema = z.object({
   serviceId: z.string().min(1, 'Seleccioná un servicio'),
   professional: z.string().trim().min(2, 'Seleccioná una profesional'),
@@ -160,6 +166,33 @@ export const publicBookingCreateSchema = z.object({
   instagram: z.string().trim().max(80).optional().default(''),
   notes: z.string().trim().max(400).optional().default(''),
 });
+
+export const publicBookingComboCreateSchema = z.object({
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
+  items: z
+    .array(publicBookingItemSchema)
+    .min(1, 'Seleccioná al menos un servicio')
+    .max(2, 'Podés combinar hasta 2 servicios por reserva'),
+  clientName: z
+    .string()
+    .trim()
+    .min(2, 'Ingresá tu nombre y apellido')
+    .max(80, 'El nombre es demasiado largo'),
+  phone: z
+    .string()
+    .trim()
+    .min(6, 'Ingresá un número de WhatsApp o teléfono válido')
+    .max(30, 'Número de teléfono demasiado largo'),
+  instagram: z.string().trim().max(80).optional().default(''),
+  notes: z.string().trim().max(400).optional().default(''),
+});
+
+export const publicBookingRequestSchema = z.union([
+  publicBookingComboCreateSchema,
+  publicBookingCreateSchema,
+]);
 
 export const publicBookingLookupSchema = z.object({
   bookingCode: z
@@ -185,8 +218,15 @@ export type ClientFormInput = z.infer<typeof clientInputSchema>;
 export type AppointmentFormInput = z.infer<typeof appointmentInputSchema>;
 export type CheckoutFormInput = z.infer<typeof checkoutInputSchema>;
 export type TransactionFormInput = z.infer<typeof transactionInputSchema>;
+export type PublicBookingItemInput = z.infer<typeof publicBookingItemSchema>;
 export type PublicBookingCreateInput = z.infer<
   typeof publicBookingCreateSchema
+>;
+export type PublicBookingComboCreateInput = z.infer<
+  typeof publicBookingComboCreateSchema
+>;
+export type PublicBookingRequestInput = z.infer<
+  typeof publicBookingRequestSchema
 >;
 export type PublicBookingLookupInput = z.infer<
   typeof publicBookingLookupSchema

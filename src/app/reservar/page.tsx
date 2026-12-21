@@ -5,7 +5,7 @@ import { fetchPublicBookingCatalog } from '@/db/queries';
 import { BRAND } from '@/lib/brand';
 import type {
   PublicBookingCatalog,
-  ServiceCategory,
+  PublicBookingMode,
   StorageMode,
 } from '@/types/studio';
 
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
   description: `Reservá y gestioná tu turno online en ${BRAND.name} (${BRAND.subtitle}).`,
 };
 
-function parseRubroParam(raw?: string): ServiceCategory | null {
+function parseRubroParam(raw?: string): PublicBookingMode | null {
   if (!raw) return null;
   const normalized = raw
     .trim()
@@ -25,6 +25,9 @@ function parseRubroParam(raw?: string): ServiceCategory | null {
     .replace(/[\u0300-\u036f]/g, '');
   if (normalized === 'manicura') return 'Manicura';
   if (normalized === 'peluqueria') return 'Peluquería';
+  if (normalized === 'ambas' || normalized === 'ambos' || normalized === 'combo') {
+    return 'Ambas';
+  }
   return null;
 }
 

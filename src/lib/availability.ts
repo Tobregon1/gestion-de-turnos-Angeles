@@ -547,3 +547,124 @@ export function computePublicDayStatus(
   };
 }
 
+export function intervalsOverlap(
+  startA: string,
+  durationA: number,
+  startB: string,
+  durationB: number
+): boolean {
+  const a0 = timeToMinutes(startA);
+  const a1 = a0 + Math.max(15, Number(durationA) || 60);
+  const b0 = timeToMinutes(startB);
+  const b1 = b0 + Math.max(15, Number(durationB) || 60);
+  return a0 < b1 && b0 < a1;
+}
+
+/**
+ * Filtra los horarios del segundo servicio para que no se superpongan con el primero.
+ */
+export function filterNonOverlappingTimes(
+  firstTime: string,
+  firstDuration: number,
+  secondCandidateTimes: string[],
+  secondDuration: number
+): string[] {
+  if (!firstTime) return secondCandidateTimes;
+  return secondCandidateTimes.filter(
+    (secondTime) =>
+      !intervalsOverlap(firstTime, firstDuration, secondTime, secondDuration)
+  );
+}
+
+/**
+ * Recomienda automáticamente el mejor horario para el segundo servicio:
+ * prioriza el primer horario disponible inmediatamente al terminar el primero
+ * (ej. Uñas 10:00-11:00 -> recomienda Cabello 11:00 o 11:30).
+ */
+export function pickRecommendedSecondTime(
+  firstTime: string,
+  firstDuration: number,
+  validSecondTimes: string[]
+): string {
+  if (validSecondTimes.length === 0) return '';
+  if (!firstTime) return validSecondTimes[0];
+
+  const firstEnd =
+    timeToMinutes(firstTime) + Math.max(15, Number(firstDuration) || 60);
+  const afterFirst = validSecondTimes.find(
+    (t) => timeToMinutes(t) >= firstEnd
+  );
+  return afterFirst ?? validSecondTimes[0];
+}
+
+export interface ComboDayAvailability {
+  status: PublicDayStatus;
+  firstTimes: string[];
+  secondAllTimes: string[];
+  slotsCount: number;
+}
+
+/**
+ * Calcula disponibilidad combinada (Manicura + Peluquería el mismo día):
+ * solo marca el día como disponible si existe al menos un par de horarios
+ * (uno de Manicura y otro de Peluquería) que NO se superpongan entre sí.
+ */
+export function computeComboDayAvailability(
+  dateISO: string,
+  first: { professional: string; duration: number },
+  second: { professional: string; duration: number },
+  busySlots: BusySlot[],
+  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS,
+  now: { todayISO: string; nowMinutes: number } | null = null
+): ComboDayAvailability {
+  if (now && dateISO < now.todayISO) {
+    return { status: 'past', firstTimes: [], secondAllTimes: [], slotsCount: 0 };
+  }
+
+  const dayOfWeek = getDayOfWeekFromISO(dateISO);
+  if (!config.workingDays.includes(dayOfWeek)) {
+    return {
+      status: 'closed',
+      firstTimes: [],
+      secondAllTimes: [],
+      slotsCount: 0,
+    };
+  }
+
+  const rawFirstTimes = generateBookableStartTimes(
+    dateISO,
+    first.professional,
+    first.duration,
+    busySlots,
+    config,
+    now
+  );
+  const secondAllTimes = generateBookableStartTimes(
+    dateISO,
+    second.professional,
+    second.duration,
+    busySlots,
+    config,
+    now
+  );
+
+  if (rawFirstTimes.length === 0 || secondAllTimes.length === 0) {
+    return { status: 'full', firstTimes: [], secondAllTimes: [], slotsCount: 0 };
+  }
+
+  // Solo ofrece horarios del primer servicio que admitan al menos un horario compatible del segundo
+  const compatibleFirstTimes = rawFirstTimes.filter((t1) =>
+    secondAllTimes.some(
+      (t2) => !intervalsOverlap(t1, first.duration, t2, second.duration)
+    )
+  );
+
+  return {
+    status: compatibleFirstTimes.length > 0 ? 'available' : 'full',
+    firstTimes: compatibleFirstTimes,
+    secondAllTimes,
+    slotsCount: compatibleFirstTimes.length,
+  };
+}
+
+

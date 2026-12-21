@@ -17,9 +17,9 @@ import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/cn';
 import { getAllowedRubros } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
-import type { ServiceCategory } from '@/types/studio';
+import type { PublicBookingMode } from '@/types/studio';
 
-type LinkScope = 'Todos' | ServiceCategory;
+type LinkScope = 'Todos' | PublicBookingMode;
 
 function ShareBookingModalBody({ onClose }: { onClose: () => void }) {
   const currentUser = useStudioStore((s) => s.currentUser);
@@ -29,7 +29,7 @@ function ShareBookingModalBody({ onClose }: { onClose: () => void }) {
   const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
   const scopeOptions: LinkScope[] = singleRubro
     ? [singleRubro]
-    : ['Todos', ...allowedRubros];
+    : ['Todos', ...allowedRubros, 'Ambas'];
 
   const [scope, setScope] = useState<LinkScope>(singleRubro ?? 'Todos');
   const [selectedClientId, setSelectedClientId] = useState<string>('');
@@ -51,7 +51,12 @@ function ShareBookingModalBody({ onClose }: { onClose: () => void }) {
   );
 
   const firstName = selectedClient?.name.trim().split(/\s+/)[0] ?? '';
-  const rubroText = scope === 'Todos' ? '' : ` de ${scope}`;
+  const rubroText =
+    scope === 'Todos'
+      ? ''
+      : scope === 'Ambas'
+        ? ' de Manicura y Peluquería'
+        : ` de ${scope}`;
   const whatsappMessage = firstName
     ? `¡Hola ${firstName}! Te compartimos el enlace de ${BRAND.name} para que reserves y gestiones tu próximo turno${rubroText} ✨\n${fullUrl}`
     : `¡Hola! Te compartimos el enlace de ${BRAND.name} para que elijas día y horario para tu próximo turno${rubroText} ✨\n${fullUrl}`;
@@ -81,7 +86,7 @@ function ShareBookingModalBody({ onClose }: { onClose: () => void }) {
           <span className="block text-xs font-semibold text-ink-secondary uppercase tracking-wider mb-2">
             Tipo de enlace
           </span>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {scopeOptions.map((opt) => (
               <button
                 key={opt}
@@ -94,7 +99,11 @@ function ShareBookingModalBody({ onClose }: { onClose: () => void }) {
                     : 'bg-beige-50/70 border-beige-200 text-ink-secondary hover:text-ink-primary'
                 )}
               >
-                {opt === 'Todos' ? 'General' : opt}
+                {opt === 'Todos'
+                  ? 'General'
+                  : opt === 'Ambas'
+                    ? 'Ambas'
+                    : opt}
               </button>
             ))}
           </div>

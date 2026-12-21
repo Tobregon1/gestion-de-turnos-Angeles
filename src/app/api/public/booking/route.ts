@@ -1,11 +1,11 @@
 import { metric } from '@vercel/functions';
 import { NextResponse } from 'next/server';
 import {
-  createPublicBookingRecord,
+  createPublicBookingBatchRecord,
   fetchPublicBookingCatalog,
 } from '@/db/queries';
 import { ensureDatabaseResponse, handleApiError } from '@/lib/api-helpers';
-import { publicBookingCreateSchema } from '@/lib/validators';
+import { publicBookingRequestSchema } from '@/lib/validators';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,14 +30,21 @@ export async function POST(request: Request) {
   const startedAt = performance.now();
   try {
     const body = await request.json();
-    const parsed = publicBookingCreateSchema.parse(body);
-    const created = await createPublicBookingRecord(parsed);
+    const parsed = publicBookingRequestSchema.parse(body);
+    const result = await createPublicBookingBatchRecord(parsed);
 
     metric('studio.public_booking.created', 1, {
       outcome: 'success',
-      category: created.serviceCategory,
+      mode: result.bookings.length > 1 ? 'combo' : 'single',
     });
-    return NextResponse.json({ data: created }, { status: 201 });
+    return NextResponse.json(
+      {
+        data: result.bookings[0],
+        groupCode: result.groupCode,
+        bookings: result.bookings,
+      },
+      { status: 201 }
+    );
   } catch (error) {
     metric('studio.public_booking.created', 1, { outcome: 'error' });
     return handleApiError(error);

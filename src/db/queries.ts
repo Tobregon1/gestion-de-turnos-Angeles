@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, like, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import {
   appointments,
@@ -13,6 +13,7 @@ import {
 } from '@/lib/auth-server';
 import {
   generateBookingCode,
+  intervalsOverlap,
   phonesMatch,
   timeToMinutes,
 } from '@/lib/availability';
@@ -26,6 +27,7 @@ import type {
   CreateUserFormInput,
   PublicBookingCreateInput,
   PublicBookingLookupInput,
+  PublicBookingRequestInput,
   ServiceFormInput,
   TransactionFormInput,
   UpdateUserFormInput,
@@ -39,6 +41,7 @@ import type {
   PaymentMethod,
   PublicBookingCatalog,
   PublicBookingRecord,
+  PublicBookingResult,
   Service,
   ServiceCategory,
   StaffMember,
@@ -582,14 +585,12 @@ export async function checkoutAppointmentRecord(
 
     if (!aptRow) return null;
 
-    const [clientRows, serviceRows] = await Promise.all([
-      aptRow.clientId
-        ? tx.select().from(clients).where(eq(clients.id, aptRow.clientId))
-        : Promise.resolve([]),
-      aptRow.serviceId
-        ? tx.select().from(services).where(eq(services.id, aptRow.serviceId))
-        : Promise.resolve([]),
-    ]);
+    const clientRows = aptRow.clientId
+      ? await tx.select().from(clients).where(eq(clients.id, aptRow.clientId))
+      : [];
+    const serviceRows = aptRow.serviceId
+      ? await tx.select().from(services).where(eq(services.id, aptRow.serviceId))
+      : [];
 
     const clientRow = clientRows[0] ?? null;
     const serviceRow = serviceRows[0] ?? null;
@@ -723,9 +724,9 @@ export async function fetchPublicBookingCatalog(): Promise<PublicBookingCatalog>
   };
 }
 
-export async function createPublicBookingRecord(
-  input: PublicBookingCreateInput
-): Promise<PublicBookingRecord> {
+export async function createPublicBookingBatchRecord(
+  input: PublicBookingRequestInput
+): Promise<PublicBookingResult> {
   const db = getDb();
   const today = getTodayISO();
 
@@ -736,38 +737,23 @@ export async function createPublicBookingRecord(
     );
   }
 
+  const rawItems =
+    'items' in input
+      ? input.items
+      : [
+          {
+            serviceId: input.serviceId,
+            professional: input.professional,
+            time: input.time,
+          },
+        ];
+
   return db.transaction(async (tx) => {
-    const [serviceRow] = await tx
-      .select()
-      .from(services)
-      .where(eq(services.id, input.serviceId));
-
-    if (!serviceRow) {
-      throw new DomainError('El servicio seleccionado no está disponible.', 404);
-    }
-
-    const serviceCategory = serviceRow.category as ServiceCategory;
-
+    const allServices = await tx.select().from(services);
     const activeUsers = await tx
       .select()
       .from(users)
       .where(eq(users.active, true));
-
-    const matchedProf = activeUsers.find(
-      (u) =>
-        u.displayName.trim().toLowerCase() ===
-          input.professional.trim().toLowerCase() &&
-        getRoleRubros(u.role as UserRole).includes(serviceCategory)
-    );
-
-    if (!matchedProf) {
-      throw new DomainError(
-        'La profesional seleccionada no está disponible para este rubro.',
-        400
-      );
-    }
-
-    // Verifica disponibilidad real de forma atómica dentro de la transacción
     const dayAppointments = await tx
       .select()
       .from(appointments)
@@ -778,24 +764,82 @@ export async function createPublicBookingRecord(
         )
       );
 
-    const candStart = timeToMinutes(input.time);
-    const candEnd = candStart + Math.max(15, serviceRow.duration);
-    const targetProfLower = matchedProf.displayName.trim().toLowerCase();
+    const serviceMap = new Map(allServices.map((s) => [s.id, s]));
 
-    const hasConflict = dayAppointments.some((apt) => {
-      if (apt.professional.trim().toLowerCase() !== targetProfLower) {
-        return false;
+    // Resuelve y valida cada servicio + profesional
+    const resolvedItems = rawItems
+      .map((item) => {
+        const serviceRow = serviceMap.get(item.serviceId);
+        if (!serviceRow) {
+          throw new DomainError(
+            'Uno de los servicios seleccionados no está disponible.',
+            404
+          );
+        }
+
+        const serviceCategory = serviceRow.category as ServiceCategory;
+        const matchedProf = activeUsers.find(
+          (u) =>
+            u.displayName.trim().toLowerCase() ===
+              item.professional.trim().toLowerCase() &&
+            getRoleRubros(u.role as UserRole).includes(serviceCategory)
+        );
+
+        if (!matchedProf) {
+          throw new DomainError(
+            `La profesional seleccionada no está disponible para ${serviceCategory}.`,
+            400
+          );
+        }
+
+        return {
+          serviceRow,
+          serviceCategory,
+          professionalName: matchedProf.displayName,
+          time: item.time,
+        };
+      })
+      .toSorted((a, b) => a.time.localeCompare(b.time));
+
+    // Si son 2 servicios el mismo día, valida que no se superpongan entre sí para la clienta
+    if (resolvedItems.length === 2) {
+      const [first, second] = resolvedItems;
+      if (
+        intervalsOverlap(
+          first.time,
+          first.serviceRow.duration,
+          second.time,
+          second.serviceRow.duration
+        )
+      ) {
+        throw new DomainError(
+          'Los horarios elegidos para Manicura y Peluquería se superponen. Elegí horarios consecutivos o separados.',
+          400
+        );
       }
-      const aptStart = timeToMinutes(apt.time);
-      const aptEnd = aptStart + Math.max(15, apt.duration);
-      return candStart < aptEnd && aptStart < candEnd;
-    });
+    }
 
-    if (hasConflict) {
-      throw new DomainError(
-        'Ese horario acaba de ocuparse. Por favor elegí otro horario disponible.',
-        409
-      );
+    // Verifica disponibilidad atómica contra turnos existentes para cada profesional
+    for (const item of resolvedItems) {
+      const candStart = timeToMinutes(item.time);
+      const candEnd = candStart + Math.max(15, item.serviceRow.duration);
+      const targetProfLower = item.professionalName.trim().toLowerCase();
+
+      const hasConflict = dayAppointments.some((apt) => {
+        if (apt.professional.trim().toLowerCase() !== targetProfLower) {
+          return false;
+        }
+        const aptStart = timeToMinutes(apt.time);
+        const aptEnd = aptStart + Math.max(15, apt.duration);
+        return candStart < aptEnd && aptStart < candEnd;
+      });
+
+      if (hasConflict) {
+        throw new DomainError(
+          `El horario de las ${item.time} para ${item.serviceCategory} acaba de ocuparse. Por favor elegí otro horario disponible.`,
+          409
+        );
+      }
     }
 
     // Reutiliza clienta existente por teléfono o crea una nueva ficha
@@ -833,101 +877,145 @@ export async function createPublicBookingRecord(
       clientDisplayName = insertedClient.name;
     }
 
-    // Genera un código de reserva único
-    let bookingCode = generateBookingCode();
+    // Genera un código base único (ej. ANG-7K4M; si es combo: ANG-7K4M-1 y ANG-7K4M-2)
+    let groupCode = generateBookingCode();
     for (let attempt = 0; attempt < 5; attempt++) {
       const [collision] = await tx
         .select({ id: appointments.id })
         .from(appointments)
-        .where(eq(appointments.bookingCode, bookingCode));
+        .where(
+          or(
+            eq(appointments.bookingCode, groupCode),
+            like(appointments.bookingCode, `${groupCode}-%`)
+          )
+        );
       if (!collision) break;
-      bookingCode = generateBookingCode();
+      groupCode = generateBookingCode();
     }
 
-    const [created] = await tx
-      .insert(appointments)
-      .values({
-        id: generateId('apt'),
-        clientId,
-        serviceId: serviceRow.id,
-        price: serviceRow.price,
-        duration: serviceRow.duration,
-        date: input.date,
-        time: input.time,
-        professional: matchedProf.displayName,
-        status: 'Confirmado',
-        notes: input.notes.trim(),
-        source: 'web',
-        bookingCode,
-      })
-      .returning();
+    const bookings: PublicBookingRecord[] = [];
+    for (let index = 0; index < resolvedItems.length; index++) {
+      const item = resolvedItems[index];
+      const bookingCode =
+        resolvedItems.length > 1 ? `${groupCode}-${index + 1}` : groupCode;
 
-    return {
-      id: created.id,
-      bookingCode,
-      serviceName: serviceRow.name,
-      serviceCategory,
-      professional: created.professional,
-      date: created.date,
-      time: created.time,
-      duration: created.duration,
-      price: created.price,
-      status: created.status as AppointmentStatus,
-      clientName: clientDisplayName,
-      notes: created.notes,
-    };
+      const [created] = await tx
+        .insert(appointments)
+        .values({
+          id: generateId('apt'),
+          clientId,
+          serviceId: item.serviceRow.id,
+          price: item.serviceRow.price,
+          duration: item.serviceRow.duration,
+          date: input.date,
+          time: item.time,
+          professional: item.professionalName,
+          status: 'Confirmado',
+          notes: input.notes.trim(),
+          source: 'web',
+          bookingCode,
+        })
+        .returning();
+
+      bookings.push({
+        id: created.id,
+        bookingCode,
+        serviceName: item.serviceRow.name,
+        serviceCategory: item.serviceCategory,
+        professional: created.professional,
+        date: created.date,
+        time: created.time,
+        duration: created.duration,
+        price: created.price,
+        status: created.status as AppointmentStatus,
+        clientName: clientDisplayName,
+        notes: created.notes,
+      });
+    }
+
+    return { groupCode, bookings };
   });
+}
+
+export async function createPublicBookingRecord(
+  input: PublicBookingCreateInput
+): Promise<PublicBookingRecord> {
+  const result = await createPublicBookingBatchRecord(input);
+  return result.bookings[0];
+}
+
+export async function lookupPublicBookingsRecord(
+  input: PublicBookingLookupInput
+): Promise<PublicBookingRecord[]> {
+  const db = getDb();
+  const normalizedCode = input.bookingCode.trim().toUpperCase();
+
+  const aptRows = await db
+    .select()
+    .from(appointments)
+    .where(
+      or(
+        eq(appointments.bookingCode, normalizedCode),
+        like(appointments.bookingCode, `${normalizedCode}-%`)
+      )
+    )
+    .orderBy(asc(appointments.date), asc(appointments.time));
+
+  if (aptRows.length === 0) {
+    throw new DomainError(
+      'No encontramos un turno con ese código y WhatsApp.',
+      404
+    );
+  }
+
+  const [allClients, allServices] = await Promise.all([
+    db.select().from(clients),
+    db.select().from(services),
+  ]);
+
+  const clientMap = new Map(allClients.map((c) => [c.id, c]));
+  const serviceMap = new Map(allServices.map((s) => [s.id, s]));
+
+  const matched: PublicBookingRecord[] = [];
+  for (const aptRow of aptRows) {
+    if (!aptRow.clientId) continue;
+    const clientRow = clientMap.get(aptRow.clientId);
+    if (!clientRow || !phonesMatch(clientRow.phone, input.phone)) continue;
+    const serviceRow = aptRow.serviceId
+      ? serviceMap.get(aptRow.serviceId)
+      : undefined;
+
+    matched.push({
+      id: aptRow.id,
+      bookingCode: aptRow.bookingCode ?? normalizedCode,
+      serviceName: serviceRow?.name ?? 'Servicio',
+      serviceCategory: (serviceRow?.category as ServiceCategory) ?? 'Manicura',
+      professional: aptRow.professional,
+      date: aptRow.date,
+      time: aptRow.time,
+      duration: aptRow.duration,
+      price: aptRow.price,
+      status: aptRow.status as AppointmentStatus,
+      clientName: clientRow.name,
+      notes: aptRow.notes,
+    });
+  }
+
+  if (matched.length === 0) {
+    throw new DomainError(
+      'No encontramos un turno con ese código y WhatsApp.',
+      404
+    );
+  }
+
+  return matched;
 }
 
 export async function lookupPublicBookingRecord(
   input: PublicBookingLookupInput
 ): Promise<PublicBookingRecord> {
-  const db = getDb();
-  const normalizedCode = input.bookingCode.trim().toUpperCase();
-
-  const [aptRow] = await db
-    .select()
-    .from(appointments)
-    .where(eq(appointments.bookingCode, normalizedCode));
-
-  if (!aptRow || !aptRow.clientId) {
-    throw new DomainError(
-      'No encontramos un turno con ese código y WhatsApp.',
-      404
-    );
-  }
-
-  const [clientRows, serviceRows] = await Promise.all([
-    db.select().from(clients).where(eq(clients.id, aptRow.clientId)),
-    aptRow.serviceId
-      ? db.select().from(services).where(eq(services.id, aptRow.serviceId))
-      : Promise.resolve([]),
-  ]);
-
-  const clientRow = clientRows[0];
-  const serviceRow = serviceRows[0];
-
-  if (!clientRow || !phonesMatch(clientRow.phone, input.phone)) {
-    throw new DomainError(
-      'No encontramos un turno con ese código y WhatsApp.',
-      404
-    );
-  }
-
-  return {
-    id: aptRow.id,
-    bookingCode: aptRow.bookingCode ?? normalizedCode,
-    serviceName: serviceRow?.name ?? 'Servicio',
-    serviceCategory: (serviceRow?.category as ServiceCategory) ?? 'Manicura',
-    professional: aptRow.professional,
-    date: aptRow.date,
-    time: aptRow.time,
-    duration: aptRow.duration,
-    price: aptRow.price,
-    status: aptRow.status as AppointmentStatus,
-    clientName: clientRow.name,
-    notes: aptRow.notes,
-  };
+  const records = await lookupPublicBookingsRecord(input);
+  return records[0];
 }
 
 export async function cancelPublicBookingRecord(
@@ -949,12 +1037,13 @@ export async function cancelPublicBookingRecord(
       );
     }
 
-    const [clientRows, serviceRows] = await Promise.all([
-      tx.select().from(clients).where(eq(clients.id, aptRow.clientId)),
-      aptRow.serviceId
-        ? tx.select().from(services).where(eq(services.id, aptRow.serviceId))
-        : Promise.resolve([]),
-    ]);
+    const clientRows = await tx
+      .select()
+      .from(clients)
+      .where(eq(clients.id, aptRow.clientId));
+    const serviceRows = aptRow.serviceId
+      ? await tx.select().from(services).where(eq(services.id, aptRow.serviceId))
+      : [];
 
     const clientRow = clientRows[0];
     const serviceRow = serviceRows[0];
