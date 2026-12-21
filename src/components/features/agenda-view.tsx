@@ -2,20 +2,38 @@
 
 import {
   Calendar,
+  CalendarCheck2,
   CalendarSearch,
+  CalendarX2,
   CheckCircle,
+  Clock,
   Pencil,
   Plus,
   Trash2,
   UserCheck,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { AvailabilityCalendar } from '@/components/features/availability-calendar';
 import { CategoryBadge, StatusBadge } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
-import { formatARS, formatDateAR, getTodayISO } from '@/lib/formatters';
+import {
+  computeDayAvailability,
+  formatDurationCompact,
+  loadWorkingHoursConfig,
+  saveWorkingHoursConfig,
+  type WorkingHoursConfig,
+} from '@/lib/availability';
+import { cn } from '@/lib/cn';
+import {
+  formatARS,
+  formatDateAR,
+  formatFullDateAR,
+  getTodayISO,
+} from '@/lib/formatters';
 import {
   canAccessAppointment,
   getAllowedRubros,
+  getRoleRubros,
 } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type {
@@ -24,6 +42,12 @@ import type {
   Service,
   ServiceCategory,
 } from '@/types/studio';
+
+function formatSelectedDateTitle(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return formatDateAR(isoDate);
+  return formatFullDateAR(new Date(y, m - 1, d));
+}
 
 export function AgendaView() {
   const currentUser = useStudioStore((s) => s.currentUser);
@@ -39,17 +63,26 @@ export function AgendaView() {
   const deleteAppointment = useStudioStore((s) => s.deleteAppointment);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
 
-  const allowedRubros = getAllowedRubros(currentUser);
-  const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
-
   const [filterDate, setFilterDate] = useState(getTodayISO);
   const [showAllDates, setShowAllDates] = useState(false);
   const [filterCategory, setFilterCategory] = useState<
     'Todos' | ServiceCategory
   >('Todos');
+  const [filterProfessional, setFilterProfessional] = useState<string>('Todos');
   const [filterStatus, setFilterStatus] = useState<'Todos' | AppointmentStatus>(
     'Todos'
   );
+  const [workingHours, setWorkingHours] = useState<WorkingHoursConfig>(
+    loadWorkingHoursConfig
+  );
+
+  const handleChangeWorkingHours = (next: WorkingHoursConfig) => {
+    setWorkingHours(next);
+    saveWorkingHoursConfig(next);
+  };
+
+  const allowedRubros = getAllowedRubros(currentUser);
+  const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
 
   const clientMap = useMemo(() => {
     const map = new Map<string, Client>();
@@ -67,36 +100,105 @@ export function AgendaView() {
     return new Map(staff.map((m) => [m.displayName, m]));
   }, [staff]);
 
-  const filtered = useMemo(() => {
+  // Profesionales activos dentro del rubro seleccionado
+  const availableProfessionals = useMemo(() => {
     const userRubros = getAllowedRubros(currentUser);
     const activeCategory =
       userRubros.length === 1 ? userRubros[0] : filterCategory;
-    return appointments
-      .filter((apt) => {
-        if (!canAccessAppointment(currentUser, apt, serviceMap, staffByName)) {
-          return false;
-        }
-        const srv = serviceMap.get(apt.serviceId);
-        const matchDate = showAllDates || apt.date === filterDate;
-        const matchCat =
-          activeCategory === 'Todos' || srv?.category === activeCategory;
-        const matchStatus =
-          filterStatus === 'Todos' || apt.status === filterStatus;
-        return matchDate && matchCat && matchStatus;
-      })
-      .toSorted((a, b) =>
-        `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
-      );
+
+    const activeSpecialists = staff.filter((member) => {
+      if (!member.active || member.role === 'admin') return false;
+      const memberRubros = getRoleRubros(member.role);
+      if (activeCategory === 'Todos') {
+        return memberRubros.some((r) => userRubros.includes(r));
+      }
+      return memberRubros.includes(activeCategory);
+    });
+
+    if (activeSpecialists.length > 0) {
+      return activeSpecialists.map((m) => m.displayName);
+    }
+
+    const activeAdmins = staff
+      .filter((member) => member.active && member.role === 'admin')
+      .map((m) => m.displayName);
+    return activeAdmins;
+  }, [currentUser, staff, filterCategory]);
+
+  const effectiveProfessional = availableProfessionals.includes(
+    filterProfessional
+  )
+    ? filterProfessional
+    : 'Todos';
+
+  const scopedProfessionals = useMemo(() => {
+    if (effectiveProfessional !== 'Todos') {
+      return [effectiveProfessional];
+    }
+    return availableProfessionals;
+  }, [effectiveProfessional, availableProfessionals]);
+
+  // Turnos visibles para el calendario (filtrados por usuario, rubro y profesional, sin filtrar fecha ni estado)
+  const calendarAppointments = useMemo(() => {
+    const userRubros = getAllowedRubros(currentUser);
+    const activeCategory =
+      userRubros.length === 1 ? userRubros[0] : filterCategory;
+
+    return appointments.filter((apt) => {
+      if (!canAccessAppointment(currentUser, apt, serviceMap, staffByName)) {
+        return false;
+      }
+      const srv = serviceMap.get(apt.serviceId);
+      const matchCat =
+        activeCategory === 'Todos' || srv?.category === activeCategory;
+      const matchProf =
+        effectiveProfessional === 'Todos' ||
+        apt.professional.trim().toLowerCase() ===
+          effectiveProfessional.trim().toLowerCase();
+      return matchCat && matchProf;
+    });
   }, [
     appointments,
     currentUser,
     serviceMap,
     staffByName,
-    showAllDates,
-    filterDate,
     filterCategory,
-    filterStatus,
+    effectiveProfessional,
   ]);
+
+  // Disponibilidad detallada del día seleccionado
+  const selectedDaySummary = useMemo(() => {
+    const dayApts = calendarAppointments.filter(
+      (apt) => apt.date === filterDate
+    );
+    return computeDayAvailability(
+      filterDate,
+      scopedProfessionals,
+      dayApts,
+      workingHours
+    );
+  }, [calendarAppointments, filterDate, scopedProfessionals, workingHours]);
+
+  // Lista final de turnos (aplica además fecha y estado)
+  const filtered = useMemo(() => {
+    return calendarAppointments
+      .filter((apt) => {
+        const matchDate = showAllDates || apt.date === filterDate;
+        const matchStatus =
+          filterStatus === 'Todos' || apt.status === filterStatus;
+        return matchDate && matchStatus;
+      })
+      .toSorted((a, b) =>
+        `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
+      );
+  }, [calendarAppointments, showAllDates, filterDate, filterStatus]);
+
+  const scopeDescription = (() => {
+    if (effectiveProfessional !== 'Todos') return effectiveProfessional;
+    if (singleRubro) return `Sección ${singleRubro}`;
+    if (filterCategory !== 'Todos') return `Rubro ${filterCategory}`;
+    return 'Todo el salón';
+  })();
 
   const handleDelete = (aptId: string) => {
     openConfirmModal(
@@ -152,9 +254,10 @@ export function AgendaView() {
             <select
               aria-label="Filtrar por rubro"
               value={filterCategory}
-              onChange={(e) =>
-                setFilterCategory(e.target.value as 'Todos' | ServiceCategory)
-              }
+              onChange={(e) => {
+                setFilterCategory(e.target.value as 'Todos' | ServiceCategory);
+                setFilterProfessional('Todos');
+              }}
               className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
             >
               <option value="Todos">Rubro: Todos</option>
@@ -165,6 +268,22 @@ export function AgendaView() {
               ))}
             </select>
           )}
+
+          {availableProfessionals.length > 1 ? (
+            <select
+              aria-label="Filtrar por profesional"
+              value={effectiveProfessional}
+              onChange={(e) => setFilterProfessional(e.target.value)}
+              className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
+            >
+              <option value="Todos">Profesional: Todas</option>
+              {availableProfessionals.map((prof) => (
+                <option key={prof} value={prof}>
+                  {prof}
+                </option>
+              ))}
+            </select>
+          ) : null}
 
           <select
             aria-label="Filtrar por estado"
@@ -183,7 +302,16 @@ export function AgendaView() {
 
           <Button
             size="sm"
-            onClick={() => openAppointmentModal(null, filterDate)}
+            onClick={() =>
+              openAppointmentModal(
+                null,
+                filterDate,
+                undefined,
+                effectiveProfessional !== 'Todos'
+                  ? effectiveProfessional
+                  : undefined
+              )
+            }
             className="rounded-2xl px-4 py-2"
           >
             <Plus className="w-4 h-4" />
@@ -192,126 +320,327 @@ export function AgendaView() {
         </div>
       </div>
 
-      {/* Lista de turnos */}
-      <div className="space-y-3">
-        {filtered.length === 0 ? (
-          <div className="bg-white rounded-3xl p-12 border border-beige-100 text-center space-y-3">
-            <div className="w-14 h-14 rounded-2xl bg-beige-50 text-ink-muted flex items-center justify-center mx-auto">
-              <CalendarSearch className="w-7 h-7" />
-            </div>
-            <h4 className="font-serif text-lg font-semibold text-ink-primary">
-              No se encontraron turnos
-            </h4>
-            <p className="text-sm text-ink-secondary">
-              Probá cambiando la fecha o los filtros seleccionados.
-            </p>
-          </div>
-        ) : (
-          filtered.map((apt) => {
-            const client = clientMap.get(apt.clientId);
-            const service = serviceMap.get(apt.serviceId);
+      {/* Layout principal: Calendario de disponibilidad + Panel del día y turnos */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className="xl:col-span-5 xl:sticky xl:top-24">
+          <AvailabilityCalendar
+            selectedDate={filterDate}
+            showAllDates={showAllDates}
+            onSelectDate={(iso) => {
+              setFilterDate(iso);
+              setShowAllDates(false);
+            }}
+            appointments={calendarAppointments}
+            scopedProfessionals={scopedProfessionals}
+            workingHours={workingHours}
+            onChangeWorkingHours={handleChangeWorkingHours}
+            scopeDescription={scopeDescription}
+          />
+        </div>
 
-            return (
-              <div
-                key={apt.id}
-                className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft hover:border-blush-200 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
-              >
-                <div className="flex items-start gap-4">
-                  <div className="px-3.5 py-2.5 rounded-2xl bg-beige-50 border border-beige-100 text-center min-w-[82px]">
-                    <span className="block text-[10px] font-semibold text-ink-muted uppercase tabular-nums">
-                      {formatDateAR(apt.date)}
-                    </span>
-                    <span className="block text-base font-bold text-ink-primary mt-0.5 tabular-nums">
-                      {apt.time}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h4 className="font-semibold text-ink-primary">
-                        {client?.name ?? 'Clienta eliminada'}
-                      </h4>
-                      <CategoryBadge
-                        category={
-                          service?.category ?? singleRubro ?? 'Manicura'
-                        }
-                      />
-                      <StatusBadge status={apt.status} />
-                    </div>
-                    <p className="text-sm text-ink-secondary">
-                      {service?.name ?? 'Servicio eliminado'} •{' '}
-                      <span className="font-semibold text-ink-primary tabular-nums">
-                        {formatARS(apt.price)}
-                      </span>{' '}
-                      <span className="text-xs text-ink-muted">
-                        ({apt.duration} min)
-                      </span>
-                    </p>
-                    <p className="text-xs text-ink-muted flex items-center gap-1.5 flex-wrap">
-                      <UserCheck className="w-3.5 h-3.5 text-blush-300 shrink-0" />
-                      <span>{apt.professional}</span>
-                      {apt.notes ? (
-                        <span className="italic">
-                          • &ldquo;{apt.notes}&rdquo;
-                        </span>
-                      ) : null}
-                    </p>
-                  </div>
+        <div className="xl:col-span-7 space-y-4 min-w-0">
+          {/* Resumen de disponibilidad del día seleccionado */}
+          {!showAllDates ? (
+            <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Disponibilidad del día
+                  </p>
+                  <h3 className="font-serif text-lg font-semibold text-ink-primary capitalize mt-0.5">
+                    {formatSelectedDateTitle(filterDate)}
+                  </h3>
                 </div>
 
-                <div className="flex items-center flex-wrap gap-2 md:justify-end border-t md:border-t-0 pt-3 md:pt-0 border-beige-100">
-                  {apt.status !== 'Completado' && apt.status !== 'Cancelado' ? (
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border self-start sm:self-auto',
+                    selectedDaySummary.status === 'full'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : selectedDaySummary.status === 'partial'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : selectedDaySummary.status === 'available'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-beige-100 text-ink-muted border-beige-200'
+                  )}
+                >
+                  {selectedDaySummary.status === 'full' ? (
+                    <>
+                      <CalendarX2 className="w-3.5 h-3.5" />
+                      <span>Completo — sin cupos</span>
+                    </>
+                  ) : selectedDaySummary.status === 'partial' ? (
+                    <>
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>
+                        Con disponibilidad ({selectedDaySummary.occupancyPct}%
+                        ocupado)
+                      </span>
+                    </>
+                  ) : selectedDaySummary.status === 'available' ? (
+                    <>
+                      <CalendarCheck2 className="w-3.5 h-3.5" />
+                      <span>Día disponible</span>
+                    </>
+                  ) : (
+                    <span>Día no laboral</span>
+                  )}
+                </span>
+              </div>
+
+              {selectedDaySummary.byProfessional.length > 0 &&
+              selectedDaySummary.status !== 'closed' ? (
+                <div className="space-y-3 pt-1">
+                  {selectedDaySummary.byProfessional.map((prof) => (
+                    <div
+                      key={prof.professional}
+                      className="p-3.5 rounded-2xl bg-beige-50/70 border border-beige-100 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              'w-2 h-2 rounded-full shrink-0',
+                              prof.isFull
+                                ? 'bg-rose-500'
+                                : prof.activeAppointments > 0
+                                  ? 'bg-amber-400'
+                                  : 'bg-emerald-400'
+                            )}
+                          />
+                          <span className="text-xs font-semibold text-ink-primary">
+                            {prof.professional}
+                          </span>
+                          <span className="text-[11px] text-ink-muted tabular-nums">
+                            • {prof.activeAppointments}{' '}
+                            {prof.activeAppointments === 1
+                              ? 'turno'
+                              : 'turnos'}
+                          </span>
+                        </div>
+
+                        <span
+                          className={cn(
+                            'text-[11px] font-semibold tabular-nums',
+                            prof.isFull
+                              ? 'text-rose-700'
+                              : prof.activeAppointments > 0
+                                ? 'text-amber-800'
+                                : 'text-emerald-700'
+                          )}
+                        >
+                          {prof.isFull
+                            ? 'Agenda completa (100%)'
+                            : `${prof.occupancyPct}% ocupado`}
+                        </span>
+                      </div>
+
+                      <div className="w-full h-1.5 bg-beige-200/70 rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${prof.occupancyPct}%` }}
+                          className={cn(
+                            'h-full rounded-full transition-[width] duration-300',
+                            prof.isFull
+                              ? 'bg-rose-500'
+                              : prof.activeAppointments > 0
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                          )}
+                        />
+                      </div>
+
+                      {prof.isFull ? (
+                        <p className="text-[11px] text-rose-700 font-medium">
+                          Todos los horarios ocupados para este día.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-ink-muted mr-1">
+                            Horarios libres:
+                          </span>
+                          {prof.freeWindows.map((win) => (
+                            <button
+                              key={`${prof.professional}-${win.start}-${win.end}`}
+                              type="button"
+                              onClick={() =>
+                                openAppointmentModal(
+                                  null,
+                                  filterDate,
+                                  win.start,
+                                  prof.professional
+                                )
+                              }
+                              title={`Agendar con ${prof.professional} a las ${win.start} (${formatDurationCompact(win.minutes)} disponibles)`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-blush-50 border border-beige-200 hover:border-blush-300 text-[11px] font-semibold text-ink-primary hover:text-blush-400 transition-colors tabular-nums"
+                            >
+                              <Plus className="w-3 h-3 text-blush-400" />
+                              <span>
+                                {win.start}–{win.end}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : selectedDaySummary.status === 'closed' ? (
+                <p className="text-xs text-ink-secondary">
+                  Este día está marcado como no laboral en la configuración del
+                  calendario. Igual podés agendar un turno especial o habilitar
+                  el día desde el botón de configuración del calendario.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Lista de turnos */}
+          <div className="space-y-3">
+            {filtered.length === 0 ? (
+              <div className="bg-white rounded-3xl p-10 border border-beige-100 text-center space-y-3">
+                <div className="w-14 h-14 rounded-2xl bg-beige-50 text-ink-muted flex items-center justify-center mx-auto">
+                  <CalendarSearch className="w-7 h-7" />
+                </div>
+                <h4 className="font-serif text-lg font-semibold text-ink-primary">
+                  {showAllDates
+                    ? 'No se encontraron turnos'
+                    : 'Sin turnos agendados para este día'}
+                </h4>
+                <p className="text-sm text-ink-secondary">
+                  {showAllDates
+                    ? 'Probá cambiando los filtros seleccionados.'
+                    : 'Podés elegir un horario libre arriba o agendar un nuevo turno.'}
+                </p>
+                {!showAllDates ? (
+                  <div className="pt-1">
                     <Button
                       size="sm"
-                      onClick={() => openCheckoutModal(apt.id)}
-                      className="shadow-xs"
+                      onClick={() =>
+                        openAppointmentModal(
+                          null,
+                          filterDate,
+                          workingHours.startHour,
+                          effectiveProfessional !== 'Todos'
+                            ? effectiveProfessional
+                            : undefined
+                        )
+                      }
                     >
-                      <CheckCircle className="w-3.5 h-3.5" />
-                      <span>Completar y Cobrar</span>
+                      <Plus className="w-4 h-4" />
+                      <span>Agendar turno este día</span>
                     </Button>
-                  ) : null}
-
-                  <select
-                    aria-label="Cambiar estado del turno"
-                    value={apt.status}
-                    onChange={(e) =>
-                      void changeAppointmentStatus(
-                        apt.id,
-                        e.target.value as AppointmentStatus
-                      )
-                    }
-                    className="px-3 py-2 rounded-xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
-                  >
-                    <option value="Confirmado">Confirmado</option>
-                    <option value="En Atención">En Atención</option>
-                    <option value="Completado">Completado</option>
-                    <option value="Cancelado">Cancelado</option>
-                  </select>
-
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    title="Editar"
-                    aria-label="Editar turno"
-                    onClick={() => openAppointmentModal(apt.id)}
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </Button>
-
-                  <Button
-                    variant="danger"
-                    size="icon"
-                    title="Eliminar"
-                    aria-label="Eliminar turno"
-                    onClick={() => handleDelete(apt.id)}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
-                </div>
+                  </div>
+                ) : null}
               </div>
-            );
-          })
-        )}
+            ) : (
+              filtered.map((apt) => {
+                const client = clientMap.get(apt.clientId);
+                const service = serviceMap.get(apt.serviceId);
+
+                return (
+                  <div
+                    key={apt.id}
+                    className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft hover:border-blush-200 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
+                  >
+                    <div className="flex items-start gap-4">
+                      <div className="px-3.5 py-2.5 rounded-2xl bg-beige-50 border border-beige-100 text-center min-w-[82px]">
+                        <span className="block text-[10px] font-semibold text-ink-muted uppercase tabular-nums">
+                          {formatDateAR(apt.date)}
+                        </span>
+                        <span className="block text-base font-bold text-ink-primary mt-0.5 tabular-nums">
+                          {apt.time}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="font-semibold text-ink-primary">
+                            {client?.name ?? 'Clienta eliminada'}
+                          </h4>
+                          <CategoryBadge
+                            category={
+                              service?.category ?? singleRubro ?? 'Manicura'
+                            }
+                          />
+                          <StatusBadge status={apt.status} />
+                        </div>
+                        <p className="text-sm text-ink-secondary">
+                          {service?.name ?? 'Servicio eliminado'} •{' '}
+                          <span className="font-semibold text-ink-primary tabular-nums">
+                            {formatARS(apt.price)}
+                          </span>{' '}
+                          <span className="text-xs text-ink-muted">
+                            ({apt.duration} min)
+                          </span>
+                        </p>
+                        <p className="text-xs text-ink-muted flex items-center gap-1.5 flex-wrap">
+                          <UserCheck className="w-3.5 h-3.5 text-blush-300 shrink-0" />
+                          <span>{apt.professional}</span>
+                          {apt.notes ? (
+                            <span className="italic">
+                              • &ldquo;{apt.notes}&rdquo;
+                            </span>
+                          ) : null}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center flex-wrap gap-2 md:justify-end border-t md:border-t-0 pt-3 md:pt-0 border-beige-100">
+                      {apt.status !== 'Completado' &&
+                      apt.status !== 'Cancelado' ? (
+                        <Button
+                          size="sm"
+                          onClick={() => openCheckoutModal(apt.id)}
+                          className="shadow-xs"
+                        >
+                          <CheckCircle className="w-3.5 h-3.5" />
+                          <span>Completar y Cobrar</span>
+                        </Button>
+                      ) : null}
+
+                      <select
+                        aria-label="Cambiar estado del turno"
+                        value={apt.status}
+                        onChange={(e) =>
+                          void changeAppointmentStatus(
+                            apt.id,
+                            e.target.value as AppointmentStatus
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
+                      >
+                        <option value="Confirmado">Confirmado</option>
+                        <option value="En Atención">En Atención</option>
+                        <option value="Completado">Completado</option>
+                        <option value="Cancelado">Cancelado</option>
+                      </select>
+
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title="Editar"
+                        aria-label="Editar turno"
+                        onClick={() => openAppointmentModal(apt.id)}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </Button>
+
+                      <Button
+                        variant="danger"
+                        size="icon"
+                        title="Eliminar"
+                        aria-label="Eliminar turno"
+                        onClick={() => handleDelete(apt.id)}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
