@@ -14,7 +14,11 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { AvailabilityCalendar } from '@/components/features/availability-calendar';
-import { CategoryBadge, StatusBadge } from '@/components/ui/badges';
+import {
+  CategoryBadge,
+  StatusBadge,
+  WebBookingBadge,
+} from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import {
   computeDayAvailability,
@@ -563,6 +567,9 @@ export function AgendaView() {
                             }
                           />
                           <StatusBadge status={apt.status} />
+                          {apt.source === 'web' ? (
+                            <WebBookingBadge bookingCode={apt.bookingCode} />
+                          ) : null}
                         </div>
                         <p className="text-sm text-ink-secondary">
                           {service?.name ?? 'Servicio eliminado'} •{' '}

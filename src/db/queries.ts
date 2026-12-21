@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import {
   appointments,
@@ -11,24 +11,34 @@ import {
   hashPasswordServer,
   verifyPasswordServer,
 } from '@/lib/auth-server';
+import {
+  generateBookingCode,
+  phonesMatch,
+  timeToMinutes,
+} from '@/lib/availability';
 import { generateId, getTodayISO } from '@/lib/formatters';
-import { filterSnapshotForUser } from '@/lib/permissions';
+import { filterSnapshotForUser, getRoleRubros } from '@/lib/permissions';
 import { DEFAULT_PROFESSIONALS, DEFAULT_STAFF } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
   CheckoutFormInput,
   ClientFormInput,
   CreateUserFormInput,
+  PublicBookingCreateInput,
+  PublicBookingLookupInput,
   ServiceFormInput,
   TransactionFormInput,
   UpdateUserFormInput,
 } from '@/lib/validators';
 import type {
   Appointment,
+  AppointmentSource,
   AppointmentStatus,
   CheckoutResult,
   Client,
   PaymentMethod,
+  PublicBookingCatalog,
+  PublicBookingRecord,
   Service,
   ServiceCategory,
   StaffMember,
@@ -105,6 +115,8 @@ function mapAppointment(row: typeof appointments.$inferSelect): Appointment {
     professional: row.professional,
     status: row.status as AppointmentStatus,
     notes: row.notes,
+    source: (row.source as AppointmentSource) ?? 'salon',
+    bookingCode: row.bookingCode ?? null,
   };
 }
 
@@ -665,4 +677,325 @@ export async function deleteTransactionRecord(id: string): Promise<boolean> {
     .where(eq(transactions.id, id))
     .returning({ id: transactions.id });
   return deleted.length > 0;
+}
+
+// ============================================================================
+// Portal público de autogestión de turnos (/reservar)
+// ============================================================================
+
+export async function fetchPublicBookingCatalog(): Promise<PublicBookingCatalog> {
+  const db = getDb();
+  const today = getTodayISO();
+
+  const [serviceRows, userRows, busyRows] = await Promise.all([
+    db
+      .select()
+      .from(services)
+      .orderBy(asc(services.category), asc(services.name)),
+    db
+      .select()
+      .from(users)
+      .where(eq(users.active, true))
+      .orderBy(asc(users.displayName)),
+    db
+      .select({
+        date: appointments.date,
+        time: appointments.time,
+        duration: appointments.duration,
+        professional: appointments.professional,
+      })
+      .from(appointments)
+      .where(
+        and(
+          gte(appointments.date, today),
+          ne(appointments.status, 'Cancelado')
+        )
+      ),
+  ]);
+
+  const activeStaff = userRows.map(mapStaff);
+  const specialists = activeStaff.filter((m) => m.role !== 'admin');
+
+  return {
+    services: serviceRows.map(mapService),
+    staff: specialists.length > 0 ? specialists : activeStaff,
+    busySlots: busyRows,
+  };
+}
+
+export async function createPublicBookingRecord(
+  input: PublicBookingCreateInput
+): Promise<PublicBookingRecord> {
+  const db = getDb();
+  const today = getTodayISO();
+
+  if (input.date < today) {
+    throw new DomainError(
+      'No se pueden solicitar turnos en fechas pasadas.',
+      400
+    );
+  }
+
+  return db.transaction(async (tx) => {
+    const [serviceRow] = await tx
+      .select()
+      .from(services)
+      .where(eq(services.id, input.serviceId));
+
+    if (!serviceRow) {
+      throw new DomainError('El servicio seleccionado no está disponible.', 404);
+    }
+
+    const serviceCategory = serviceRow.category as ServiceCategory;
+
+    const activeUsers = await tx
+      .select()
+      .from(users)
+      .where(eq(users.active, true));
+
+    const matchedProf = activeUsers.find(
+      (u) =>
+        u.displayName.trim().toLowerCase() ===
+          input.professional.trim().toLowerCase() &&
+        getRoleRubros(u.role as UserRole).includes(serviceCategory)
+    );
+
+    if (!matchedProf) {
+      throw new DomainError(
+        'La profesional seleccionada no está disponible para este rubro.',
+        400
+      );
+    }
+
+    // Verifica disponibilidad real de forma atómica dentro de la transacción
+    const dayAppointments = await tx
+      .select()
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.date, input.date),
+          ne(appointments.status, 'Cancelado')
+        )
+      );
+
+    const candStart = timeToMinutes(input.time);
+    const candEnd = candStart + Math.max(15, serviceRow.duration);
+    const targetProfLower = matchedProf.displayName.trim().toLowerCase();
+
+    const hasConflict = dayAppointments.some((apt) => {
+      if (apt.professional.trim().toLowerCase() !== targetProfLower) {
+        return false;
+      }
+      const aptStart = timeToMinutes(apt.time);
+      const aptEnd = aptStart + Math.max(15, apt.duration);
+      return candStart < aptEnd && aptStart < candEnd;
+    });
+
+    if (hasConflict) {
+      throw new DomainError(
+        'Ese horario acaba de ocuparse. Por favor elegí otro horario disponible.',
+        409
+      );
+    }
+
+    // Reutiliza clienta existente por teléfono o crea una nueva ficha
+    const allClients = await tx.select().from(clients);
+    const existingClient = allClients.find((cli) =>
+      phonesMatch(cli.phone, input.phone)
+    );
+
+    let clientId: string;
+    let clientDisplayName: string;
+
+    if (existingClient) {
+      clientId = existingClient.id;
+      clientDisplayName = existingClient.name;
+      if (!existingClient.instagram && input.instagram.trim()) {
+        await tx
+          .update(clients)
+          .set({ instagram: input.instagram.trim() })
+          .where(eq(clients.id, existingClient.id));
+      }
+    } else {
+      const [insertedClient] = await tx
+        .insert(clients)
+        .values({
+          id: generateId('cli'),
+          name: input.clientName.trim(),
+          phone: input.phone.trim(),
+          instagram: input.instagram.trim(),
+          notes: '',
+          visits: 0,
+          totalSpent: 0,
+        })
+        .returning();
+      clientId = insertedClient.id;
+      clientDisplayName = insertedClient.name;
+    }
+
+    // Genera un código de reserva único
+    let bookingCode = generateBookingCode();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const [collision] = await tx
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(eq(appointments.bookingCode, bookingCode));
+      if (!collision) break;
+      bookingCode = generateBookingCode();
+    }
+
+    const [created] = await tx
+      .insert(appointments)
+      .values({
+        id: generateId('apt'),
+        clientId,
+        serviceId: serviceRow.id,
+        price: serviceRow.price,
+        duration: serviceRow.duration,
+        date: input.date,
+        time: input.time,
+        professional: matchedProf.displayName,
+        status: 'Confirmado',
+        notes: input.notes.trim(),
+        source: 'web',
+        bookingCode,
+      })
+      .returning();
+
+    return {
+      id: created.id,
+      bookingCode,
+      serviceName: serviceRow.name,
+      serviceCategory,
+      professional: created.professional,
+      date: created.date,
+      time: created.time,
+      duration: created.duration,
+      price: created.price,
+      status: created.status as AppointmentStatus,
+      clientName: clientDisplayName,
+      notes: created.notes,
+    };
+  });
+}
+
+export async function lookupPublicBookingRecord(
+  input: PublicBookingLookupInput
+): Promise<PublicBookingRecord> {
+  const db = getDb();
+  const normalizedCode = input.bookingCode.trim().toUpperCase();
+
+  const [aptRow] = await db
+    .select()
+    .from(appointments)
+    .where(eq(appointments.bookingCode, normalizedCode));
+
+  if (!aptRow || !aptRow.clientId) {
+    throw new DomainError(
+      'No encontramos un turno con ese código y WhatsApp.',
+      404
+    );
+  }
+
+  const [clientRows, serviceRows] = await Promise.all([
+    db.select().from(clients).where(eq(clients.id, aptRow.clientId)),
+    aptRow.serviceId
+      ? db.select().from(services).where(eq(services.id, aptRow.serviceId))
+      : Promise.resolve([]),
+  ]);
+
+  const clientRow = clientRows[0];
+  const serviceRow = serviceRows[0];
+
+  if (!clientRow || !phonesMatch(clientRow.phone, input.phone)) {
+    throw new DomainError(
+      'No encontramos un turno con ese código y WhatsApp.',
+      404
+    );
+  }
+
+  return {
+    id: aptRow.id,
+    bookingCode: aptRow.bookingCode ?? normalizedCode,
+    serviceName: serviceRow?.name ?? 'Servicio',
+    serviceCategory: (serviceRow?.category as ServiceCategory) ?? 'Manicura',
+    professional: aptRow.professional,
+    date: aptRow.date,
+    time: aptRow.time,
+    duration: aptRow.duration,
+    price: aptRow.price,
+    status: aptRow.status as AppointmentStatus,
+    clientName: clientRow.name,
+    notes: aptRow.notes,
+  };
+}
+
+export async function cancelPublicBookingRecord(
+  input: PublicBookingLookupInput
+): Promise<PublicBookingRecord> {
+  const db = getDb();
+  const normalizedCode = input.bookingCode.trim().toUpperCase();
+
+  return db.transaction(async (tx) => {
+    const [aptRow] = await tx
+      .select()
+      .from(appointments)
+      .where(eq(appointments.bookingCode, normalizedCode));
+
+    if (!aptRow || !aptRow.clientId) {
+      throw new DomainError(
+        'No encontramos un turno con ese código y WhatsApp.',
+        404
+      );
+    }
+
+    const [clientRows, serviceRows] = await Promise.all([
+      tx.select().from(clients).where(eq(clients.id, aptRow.clientId)),
+      aptRow.serviceId
+        ? tx.select().from(services).where(eq(services.id, aptRow.serviceId))
+        : Promise.resolve([]),
+    ]);
+
+    const clientRow = clientRows[0];
+    const serviceRow = serviceRows[0];
+
+    if (!clientRow || !phonesMatch(clientRow.phone, input.phone)) {
+      throw new DomainError(
+        'No encontramos un turno con ese código y WhatsApp.',
+        404
+      );
+    }
+
+    if (aptRow.status === 'Completado') {
+      throw new DomainError(
+        'Este turno ya fue completado y no se puede cancelar.',
+        400
+      );
+    }
+
+    if (aptRow.status === 'Cancelado') {
+      throw new DomainError('Este turno ya se encuentra cancelado.', 400);
+    }
+
+    const [updated] = await tx
+      .update(appointments)
+      .set({ status: 'Cancelado' })
+      .where(eq(appointments.id, aptRow.id))
+      .returning();
+
+    return {
+      id: updated.id,
+      bookingCode: updated.bookingCode ?? normalizedCode,
+      serviceName: serviceRow?.name ?? 'Servicio',
+      serviceCategory: (serviceRow?.category as ServiceCategory) ?? 'Manicura',
+      professional: updated.professional,
+      date: updated.date,
+      time: updated.time,
+      duration: updated.duration,
+      price: updated.price,
+      status: updated.status as AppointmentStatus,
+      clientName: clientRow.name,
+      notes: updated.notes,
+    };
+  });
 }

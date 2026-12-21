@@ -5,6 +5,7 @@ import {
   Database,
   HardDrive,
   LayoutDashboard,
+  Link2,
   LogOut,
   Plus,
   RotateCcw,
@@ -44,6 +45,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const storageMode = useStudioStore((s) => s.storageMode);
   const currentUser = useStudioStore((s) => s.currentUser);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
+  const openShareBookingModal = useStudioStore((s) => s.openShareBookingModal);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
   const resetDemoData = useStudioStore((s) => s.resetDemoData);
   const logout = useStudioStore((s) => s.logout);
@@ -111,7 +113,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             </button>
           </div>
 
-          <div className="px-5 pt-5 pb-2">
+          <div className="px-5 pt-5 pb-2 space-y-2">
             <Button
               onClick={() => {
                 onCloseMobile();
@@ -121,6 +123,17 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             >
               <Plus className="w-4 h-4" />
               <span>Nuevo Turno</span>
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                onCloseMobile();
+                openShareBookingModal();
+              }}
+              className="w-full py-2.5 text-xs"
+            >
+              <Link2 className="w-3.5 h-3.5 text-blush-400" />
+              <span>Link de Reservas</span>
             </Button>
           </div>
 

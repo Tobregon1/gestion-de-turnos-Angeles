@@ -1,6 +1,6 @@
 'use client';
 
-import { CalendarPlus, Menu } from 'lucide-react';
+import { CalendarPlus, Link2, Menu, RefreshCw } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { RoleBadge } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,8 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
   const pathname = usePathname();
   const currentUser = useStudioStore((s) => s.currentUser);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
+  const openShareBookingModal = useStudioStore((s) => s.openShareBookingModal);
+  const refreshSnapshot = useStudioStore((s) => s.refreshSnapshot);
   const title = ROUTE_TITLES[pathname] ?? BRAND.name;
   const dateLabel = formatFullDateAR();
   const sectionLabel = getUserSectionLabel(currentUser);
@@ -56,13 +58,33 @@ export function Header({ onOpenMobileMenu }: HeaderProps) {
 
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {currentUser ? (
-          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-white border border-beige-100 shadow-xs">
+          <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-white border border-beige-100 shadow-xs">
             <RoleBadge role={currentUser.role} />
             <span className="text-xs font-medium text-ink-secondary">
               {sectionLabel}
             </span>
           </div>
         ) : null}
+
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Actualizar turnos y reservas"
+          aria-label="Actualizar datos"
+          onClick={() => void refreshSnapshot()}
+          className="bg-white border border-beige-100 shadow-xs"
+        >
+          <RefreshCw className="w-4 h-4" />
+        </Button>
+
+        <Button
+          variant="secondary"
+          onClick={openShareBookingModal}
+          className="hidden md:inline-flex px-3.5 py-2.5"
+        >
+          <Link2 className="w-4 h-4 text-blush-400" />
+          <span>Link Reservas</span>
+        </Button>
 
         <Button
           variant="secondary"

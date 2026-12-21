@@ -1,4 +1,4 @@
-import { Shield } from 'lucide-react';
+import { Globe, Shield } from 'lucide-react';
 import { getUserRoleShortLabel } from '@/lib/permissions';
 import type {
   AppointmentStatus,
@@ -72,6 +72,29 @@ export function TransactionCategoryBadge({
       className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${TX_CATEGORY_STYLES[category] ?? TX_CATEGORY_STYLES.Otros}`}
     >
       {category}
+    </span>
+  );
+}
+
+export function WebBookingBadge({
+  bookingCode,
+}: {
+  bookingCode?: string | null;
+}) {
+  return (
+    <span
+      title={
+        bookingCode
+          ? `Turno reservado online — Código ${bookingCode}`
+          : 'Turno reservado online por la clienta'
+      }
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80"
+    >
+      <Globe className="w-3 h-3" />
+      <span>Reserva Web</span>
+      {bookingCode ? (
+        <span className="font-mono text-sky-600/90">• {bookingCode}</span>
+      ) : null}
     </span>
   );
 }

@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS appointments (
   status TEXT NOT NULL DEFAULT 'Confirmado'
     CHECK (status IN ('Confirmado', 'En Atención', 'Completado', 'Cancelado')),
   notes TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'salon'
+    CHECK (source IN ('salon', 'web')),
+  booking_code TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -63,6 +66,9 @@ CREATE INDEX IF NOT EXISTS appointments_date_time_idx ON appointments (date, tim
 CREATE INDEX IF NOT EXISTS appointments_status_idx ON appointments (status);
 CREATE INDEX IF NOT EXISTS appointments_client_id_idx ON appointments (client_id);
 CREATE INDEX IF NOT EXISTS appointments_service_id_idx ON appointments (service_id);
+CREATE UNIQUE INDEX IF NOT EXISTS appointments_booking_code_unique_idx
+  ON appointments (booking_code)
+  WHERE booking_code IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS transactions (
   id TEXT PRIMARY KEY,

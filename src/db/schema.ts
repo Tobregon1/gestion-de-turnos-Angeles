@@ -84,6 +84,8 @@ export const appointments = pgTable(
     professional: text('professional').notNull(),
     status: text('status').notNull().default('Confirmado'),
     notes: text('notes').notNull().default(''),
+    source: text('source').notNull().default('salon'), // 'salon' | 'web'
+    bookingCode: text('booking_code'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -93,6 +95,13 @@ export const appointments = pgTable(
     index('appointments_status_idx').on(table.status),
     index('appointments_client_id_idx').on(table.clientId),
     index('appointments_service_id_idx').on(table.serviceId),
+    uniqueIndex('appointments_booking_code_unique_idx')
+      .on(table.bookingCode)
+      .where(sql`${table.bookingCode} IS NOT NULL`),
+    check(
+      'appointments_source_check',
+      sql`${table.source} IN ('salon', 'web')`
+    ),
   ]
 );
 

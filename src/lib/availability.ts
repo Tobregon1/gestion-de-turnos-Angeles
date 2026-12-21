@@ -1,6 +1,7 @@
-import type { Appointment } from '@/types/studio';
+import type { Appointment, BusySlot } from '@/types/studio';
 
 export type DayAvailabilityStatus = 'available' | 'partial' | 'full' | 'closed';
+export type PublicDayStatus = 'available' | 'full' | 'closed' | 'past';
 
 export interface WorkingHoursConfig {
   startHour: string; // HH:mm
@@ -378,3 +379,171 @@ export function findAppointmentConflicts(
     return candStart < aptEnd && aptStart < candEnd;
   });
 }
+
+export function normalizePhoneDigits(phone: string): string {
+  return (phone || '').replace(/\D/g, '');
+}
+
+/**
+ * Compara dos números de teléfono argentinos tolerando prefijos (+54 9, 0, 15).
+ * Exige al menos 8 dígitos finales coincidentes o igualdad exacta si son cortos.
+ */
+export function phonesMatch(phoneA: string, phoneB: string): boolean {
+  const a = normalizePhoneDigits(phoneA);
+  const b = normalizePhoneDigits(phoneB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 8 && b.length >= 8) {
+    return a.slice(-8) === b.slice(-8);
+  }
+  return false;
+}
+
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+export function generateBookingCode(): string {
+  let code = '';
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.getRandomValues === 'function'
+  ) {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      code += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+    }
+  } else {
+    for (let i = 0; i < 4; i++) {
+      code +=
+        CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+    }
+  }
+  return `ANG-${code}`;
+}
+
+/**
+ * Genera todos los horarios de inicio válidos (cada 30 min + inicio exacto de cada hueco)
+ * donde entra completo un servicio de `serviceDuration` minutos para la profesional indicada.
+ */
+export function generateBookableStartTimes(
+  dateISO: string,
+  professional: string,
+  serviceDuration: number,
+  busySlots: BusySlot[],
+  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS,
+  now: { todayISO: string; nowMinutes: number } | null = null
+): string[] {
+  const dayOfWeek = getDayOfWeekFromISO(dateISO);
+  if (!config.workingDays.includes(dayOfWeek)) {
+    return [];
+  }
+
+  if (now && dateISO < now.todayISO) {
+    return [];
+  }
+
+  const workStart = timeToMinutes(config.startHour);
+  const workEnd = Math.max(workStart + 60, timeToMinutes(config.endHour));
+  const duration = Math.max(15, Number(serviceDuration) || 60);
+  const normalizedProf = normalizeName(professional);
+
+  // Intervalos ocupados ese día para la profesional
+  const intervals: Array<[number, number]> = [];
+  for (const slot of busySlots) {
+    if (slot.date !== dateISO) continue;
+    if (normalizeName(slot.professional) !== normalizedProf) continue;
+    const start = timeToMinutes(slot.time);
+    const end = start + Math.max(15, Number(slot.duration) || 60);
+    const clampedStart = Math.max(workStart, start);
+    const clampedEnd = Math.min(workEnd, end);
+    if (clampedEnd > clampedStart) {
+      intervals.push([clampedStart, clampedEnd]);
+    }
+  }
+
+  intervals.sort((a, b) => a[0] - b[0]);
+
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of intervals) {
+    const last = merged[merged.length - 1];
+    if (!last || start > last[1]) {
+      merged.push([start, end]);
+    } else if (end > last[1]) {
+      last[1] = end;
+    }
+  }
+
+  // Ventanas libres donde entra completo el servicio
+  const freeWindows: Array<[number, number]> = [];
+  let cursor = workStart;
+  for (const [start, end] of merged) {
+    if (start - cursor >= duration) {
+      freeWindows.push([cursor, start]);
+    }
+    cursor = Math.max(cursor, end);
+  }
+  if (workEnd - cursor >= duration) {
+    freeWindows.push([cursor, workEnd]);
+  }
+
+  // Margen mínimo si es hoy (15 min desde la hora actual)
+  const minAllowedMinuteToday =
+    now && dateISO === now.todayISO ? now.nowMinutes + 15 : -1;
+
+  const step = 30;
+  const result = new Set<number>();
+
+  for (const [winStart, winEnd] of freeWindows) {
+    const latestStart = winEnd - duration;
+    if (latestStart < winStart) continue;
+
+    // Incluye el inicio exacto del hueco si no cae en múltiplo de 30 (ej. 11:15)
+    if (winStart >= minAllowedMinuteToday) {
+      result.add(winStart);
+    }
+
+    const firstAligned = Math.ceil(winStart / step) * step;
+    for (let t = firstAligned; t <= latestStart; t += step) {
+      if (t >= minAllowedMinuteToday) {
+        result.add(t);
+      }
+    }
+  }
+
+  return Array.from(result)
+    .sort((a, b) => a - b)
+    .map(minutesToTime);
+}
+
+export function computePublicDayStatus(
+  dateISO: string,
+  professional: string,
+  serviceDuration: number,
+  busySlots: BusySlot[],
+  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS,
+  now: { todayISO: string; nowMinutes: number } | null = null
+): { status: PublicDayStatus; slotsCount: number } {
+  if (now && dateISO < now.todayISO) {
+    return { status: 'past', slotsCount: 0 };
+  }
+
+  const dayOfWeek = getDayOfWeekFromISO(dateISO);
+  if (!config.workingDays.includes(dayOfWeek)) {
+    return { status: 'closed', slotsCount: 0 };
+  }
+
+  const slots = generateBookableStartTimes(
+    dateISO,
+    professional,
+    serviceDuration,
+    busySlots,
+    config,
+    now
+  );
+
+  return {
+    status: slots.length > 0 ? 'available' : 'full',
+    slotsCount: slots.length,
+  };
+}
+

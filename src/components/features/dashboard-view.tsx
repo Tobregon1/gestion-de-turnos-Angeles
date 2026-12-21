@@ -16,7 +16,11 @@ import {
   WeeklyIncomeChart,
   type DailyIncomePoint,
 } from '@/components/features/weekly-income-chart';
-import { CategoryBadge, StatusBadge } from '@/components/ui/badges';
+import {
+  CategoryBadge,
+  StatusBadge,
+  WebBookingBadge,
+} from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { formatARS, getOffsetDateISO, getTodayISO } from '@/lib/formatters';
 import {
@@ -295,6 +299,9 @@ export function DashboardView() {
                               service?.category ?? singleRubro ?? 'Manicura'
                             }
                           />
+                          {apt.source === 'web' ? (
+                            <WebBookingBadge bookingCode={apt.bookingCode} />
+                          ) : null}
                         </div>
                         <p className="text-xs text-ink-secondary mt-0.5">
                           {service?.name ?? 'Servicio eliminado'} •{' '}

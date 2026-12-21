@@ -8,6 +8,8 @@ export type AppointmentStatus =
   | 'Completado'
   | 'Cancelado';
 
+export type AppointmentSource = 'salon' | 'web';
+
 export type TransactionType = 'Ingreso' | 'Egreso';
 
 export type PaymentMethod =
@@ -70,6 +72,8 @@ export interface Appointment {
   professional: string;
   status: AppointmentStatus;
   notes: string;
+  source?: AppointmentSource;
+  bookingCode?: string | null;
 }
 
 export interface Transaction {
@@ -102,4 +106,32 @@ export interface CheckoutResult {
   appointment: Appointment;
   transaction: Transaction;
   client: Client | null;
+}
+
+export interface BusySlot {
+  date: string;
+  time: string;
+  duration: number;
+  professional: string;
+}
+
+export interface PublicBookingCatalog {
+  services: Service[];
+  staff: StaffMember[];
+  busySlots: BusySlot[];
+}
+
+export interface PublicBookingRecord {
+  id: string;
+  bookingCode: string;
+  serviceName: string;
+  serviceCategory: ServiceCategory;
+  professional: string;
+  date: string;
+  time: string;
+  duration: number;
+  price: number;
+  status: AppointmentStatus;
+  clientName: string;
+  notes: string;
 }

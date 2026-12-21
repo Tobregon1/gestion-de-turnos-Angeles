@@ -92,6 +92,9 @@ interface StudioState {
     open: boolean;
     editingId: string | null;
   };
+  shareBookingModal: {
+    open: boolean;
+  };
   confirmModal: ConfirmDialogState;
 
   // Inicialización y autenticación
@@ -100,6 +103,7 @@ interface StudioState {
     initialUser?: StudioUser | null,
     initialData?: StudioSnapshot | null
   ) => Promise<void>;
+  refreshSnapshot: (options?: { silent?: boolean }) => Promise<void>;
   login: (input: LoginFormInput) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   resetDemoData: () => Promise<void>;
@@ -159,6 +163,8 @@ interface StudioState {
   closeTransactionModal: () => void;
   openUserModal: (editingId?: string | null) => void;
   closeUserModal: () => void;
+  openShareBookingModal: () => void;
+  closeShareBookingModal: () => void;
   openConfirmModal: (
     title: string,
     message: string,
@@ -188,6 +194,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   clientModal: { open: false, editingId: null },
   transactionModal: { open: false },
   userModal: { open: false, editingId: null },
+  shareBookingModal: { open: false },
   confirmModal: { open: false, title: '', message: '', onConfirm: null },
 
   initialize: async (mode, initialUser, initialData) => {
@@ -265,6 +272,35 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  refreshSnapshot: async (options) => {
+    const state = get();
+    if (!state.currentUser) return;
+    const repo = getStudioRepository(state.storageMode);
+    try {
+      const snapshot = await repo.loadSnapshot();
+      set({
+        professionals: snapshot.professionals,
+        staff: snapshot.staff,
+        users: snapshot.users ?? state.users,
+        services: snapshot.services,
+        clients: snapshot.clients,
+        appointments: snapshot.appointments,
+        transactions: snapshot.transactions,
+      });
+      if (!options?.silent) {
+        toast.success('Agenda actualizada');
+      }
+    } catch (error) {
+      if (!options?.silent) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : 'No se pudo actualizar la agenda'
+        );
+      }
+    }
+  },
+
   login: async (input) => {
     const repo = getStudioRepository(get().storageMode);
     set({ loading: true, error: null });
@@ -316,6 +352,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       clientModal: { open: false, editingId: null },
       transactionModal: { open: false },
       userModal: { open: false, editingId: null },
+      shareBookingModal: { open: false },
       confirmModal: { open: false, title: '', message: '', onConfirm: null },
     });
     toast.success('Sesión cerrada');
@@ -703,6 +740,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ userModal: { open: true, editingId: editingId ?? null } }),
   closeUserModal: () =>
     set({ userModal: { open: false, editingId: null } }),
+
+  openShareBookingModal: () => set({ shareBookingModal: { open: true } }),
+  closeShareBookingModal: () => set({ shareBookingModal: { open: false } }),
 
   openConfirmModal: (title, message, onConfirm) =>
     set({ confirmModal: { open: true, title, message, onConfirm } }),

@@ -1,0 +1,50 @@
+import { metric } from '@vercel/functions';
+import { NextResponse } from 'next/server';
+import {
+  createPublicBookingRecord,
+  fetchPublicBookingCatalog,
+} from '@/db/queries';
+import { ensureDatabaseResponse, handleApiError } from '@/lib/api-helpers';
+import { publicBookingCreateSchema } from '@/lib/validators';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  const guard = ensureDatabaseResponse();
+  if (guard) return guard;
+
+  try {
+    const data = await fetchPublicBookingCatalog();
+    metric('studio.public_booking.catalog', 1, { outcome: 'success' });
+    return NextResponse.json({ data });
+  } catch (error) {
+    metric('studio.public_booking.catalog', 1, { outcome: 'error' });
+    return handleApiError(error);
+  }
+}
+
+export async function POST(request: Request) {
+  const guard = ensureDatabaseResponse();
+  if (guard) return guard;
+
+  const startedAt = performance.now();
+  try {
+    const body = await request.json();
+    const parsed = publicBookingCreateSchema.parse(body);
+    const created = await createPublicBookingRecord(parsed);
+
+    metric('studio.public_booking.created', 1, {
+      outcome: 'success',
+      category: created.serviceCategory,
+    });
+    return NextResponse.json({ data: created }, { status: 201 });
+  } catch (error) {
+    metric('studio.public_booking.created', 1, { outcome: 'error' });
+    return handleApiError(error);
+  } finally {
+    metric(
+      'studio.public_booking.duration_ms',
+      performance.now() - startedAt
+    );
+  }
+}
