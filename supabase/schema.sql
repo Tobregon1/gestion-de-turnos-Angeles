@@ -79,3 +79,13 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE INDEX IF NOT EXISTS transactions_date_idx ON transactions (date);
 CREATE INDEX IF NOT EXISTS transactions_type_idx ON transactions (type);
 CREATE INDEX IF NOT EXISTS transactions_appointment_id_idx ON transactions (appointment_id);
+
+-- Seguridad: RLS habilitado y acceso revocado a roles públicos del Data API
+-- (la aplicación consulta PostgreSQL exclusivamente desde el servidor Next.js)
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.services ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.users, public.services, public.clients, public.appointments, public.transactions FROM anon, authenticated;

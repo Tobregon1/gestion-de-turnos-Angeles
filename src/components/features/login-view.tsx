@@ -19,9 +19,7 @@ import { useStudioStore } from '@/store/studio-store';
 const INPUT_CLASS =
   'w-full pl-11 pr-4 py-3 rounded-2xl bg-beige-50/70 border border-beige-200 text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-blush-300 focus:bg-white transition-colors';
 
-const DEMO_QUICK_ACCOUNTS = DEFAULT_USER_ACCOUNTS.filter((acc) =>
-  ['admin', 'valentina', 'camila'].includes(acc.username)
-);
+const DEMO_QUICK_ACCOUNTS = DEFAULT_USER_ACCOUNTS;
 
 export function LoginView() {
   const login = useStudioStore((s) => s.login);
@@ -123,7 +121,7 @@ export function LoginView() {
                   required
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="ej. admin o valentina"
+                  placeholder="ej. Admin, Marlene o Belen"
                   className={INPUT_CLASS}
                 />
               </div>
@@ -187,24 +185,28 @@ export function LoginView() {
               </span>
             </div>
             <div className="space-y-2">
-              {DEMO_QUICK_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => handleFillDemo(acc.username, acc.demoPassword)}
-                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-beige-50/80 hover:bg-blush-50/60 border border-beige-100 hover:border-blush-200 transition-colors text-left"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-ink-primary truncate">
-                      {acc.displayName}
-                    </p>
-                    <p className="text-[11px] text-ink-muted font-mono">
-                      @{acc.username} · {acc.demoPassword}
-                    </p>
-                  </div>
-                  <RoleBadge role={acc.role} />
-                </button>
-              ))}
+              {DEMO_QUICK_ACCOUNTS.map((acc) => {
+                const loginName =
+                  acc.username.charAt(0).toUpperCase() + acc.username.slice(1);
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => handleFillDemo(loginName, acc.demoPassword)}
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-beige-50/80 hover:bg-blush-50/60 border border-beige-100 hover:border-blush-200 transition-colors text-left"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink-primary truncate">
+                        {acc.displayName}
+                      </p>
+                      <p className="text-[11px] text-ink-muted font-mono">
+                        {loginName} · {acc.demoPassword}
+                      </p>
+                    </div>
+                    <RoleBadge role={acc.role} />
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : null}

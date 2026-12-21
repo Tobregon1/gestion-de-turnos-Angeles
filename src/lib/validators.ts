@@ -48,7 +48,8 @@ export const loginInputSchema = z.object({
     .string()
     .trim()
     .toLowerCase()
-    .min(2, 'Ingresá tu nombre de usuario'),
+    .transform((val) => val.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    .pipe(z.string().min(2, 'Ingresá tu nombre de usuario')),
   password: z.string().min(1, 'Ingresá tu contraseña'),
 });
 

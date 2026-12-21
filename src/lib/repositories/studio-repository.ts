@@ -34,8 +34,8 @@ import type {
 } from '@/types/studio';
 
 const STORAGE_KEY = BRAND.storageKey;
-const USERS_STORAGE_KEY = 'angeles_users_v1';
-const SESSION_STORAGE_KEY = 'angeles_session_v1';
+const USERS_STORAGE_KEY = 'angeles_users_v2';
+const SESSION_STORAGE_KEY = 'angeles_session_v2';
 const LEGACY_STORAGE_KEYS = [
   'aura_beauty_studio_data_v2',
   'aura_beauty_studio_data_v1',

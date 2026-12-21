@@ -66,11 +66,9 @@ Cuentas iniciales de demostración (creadas por el seed y disponibles en Modo Lo
 
 | Usuario | Contraseña | Rol |
 | --- | --- | --- |
-| `admin` | `admin123` | Admin (todos los rubros) |
-| `valentina` | `123456` | Manicurista |
-| `sofia` | `123456` | Manicurista |
-| `camila` | `123456` | Peluquera |
-| `lucia` | `123456` | Peluquera |
+| `Admin` | `admin123` | Admin (todos los rubros) |
+| `Marlene` | `Marlene123` | Manicurista (Manicura) |
+| `Belen` | `Belen123` | Peluquera (Peluquería) |
 
 ## Conectar PostgreSQL / Supabase
 
