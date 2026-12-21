@@ -1,0 +1,380 @@
+import type { Appointment } from '@/types/studio';
+
+export type DayAvailabilityStatus = 'available' | 'partial' | 'full' | 'closed';
+
+export interface WorkingHoursConfig {
+  startHour: string; // HH:mm
+  endHour: string; // HH:mm
+  minSlotMinutes: number; // Duración mínima para considerar un hueco disponible
+  workingDays: number[]; // 0 = Dom, 1 = Lun, ..., 6 = Sáb
+}
+
+export interface TimeWindow {
+  startMinutes: number;
+  endMinutes: number;
+  start: string;
+  end: string;
+  minutes: number;
+}
+
+export interface ProfessionalDayAvailability {
+  professional: string;
+  activeAppointments: number;
+  occupiedMinutes: number;
+  totalMinutes: number;
+  occupancyPct: number;
+  freeWindows: TimeWindow[];
+  availableSlots: number;
+  isFull: boolean;
+  status: Exclude<DayAvailabilityStatus, 'closed'>;
+}
+
+export interface DayAvailabilitySummary {
+  date: string; // YYYY-MM-DD
+  status: DayAvailabilityStatus;
+  isClosedDay: boolean;
+  activeAppointments: number;
+  totalOccupiedMinutes: number;
+  totalCapacityMinutes: number;
+  occupancyPct: number;
+  totalAvailableSlots: number;
+  byProfessional: ProfessionalDayAvailability[];
+}
+
+export interface CalendarCell {
+  iso: string;
+  day: number;
+  inCurrentMonth: boolean;
+}
+
+const WORKING_HOURS_STORAGE_KEY = 'angeles_working_hours_v1';
+
+export const DEFAULT_WORKING_HOURS: WorkingHoursConfig = {
+  startHour: '09:00',
+  endHour: '19:00',
+  minSlotMinutes: 45,
+  workingDays: [1, 2, 3, 4, 5, 6], // Lunes a Sábado
+};
+
+export function timeToMinutes(hhmm: string): number {
+  const [hStr, mStr] = (hhmm || '').split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return h * 60 + m;
+}
+
+export function minutesToTime(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60, Math.round(totalMinutes)));
+  const hours = Math.floor(clamped / 60);
+  const mins = clamped % 60;
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+export function formatDurationCompact(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+export function toISODate(year: number, monthIndex: number, day: number): string {
+  const m = String(monthIndex + 1).padStart(2, '0');
+  const d = String(day).padStart(2, '0');
+  return `${year}-${m}-${d}`;
+}
+
+export function getDayOfWeekFromISO(dateISO: string): number {
+  const [y, m, d] = dateISO.split('-').map(Number);
+  if (!y || !m || !d) return 1;
+  return new Date(y, m - 1, d).getDay();
+}
+
+export function loadWorkingHoursConfig(): WorkingHoursConfig {
+  if (typeof window === 'undefined') return DEFAULT_WORKING_HOURS;
+  try {
+    const raw = window.localStorage.getItem(WORKING_HOURS_STORAGE_KEY);
+    if (!raw) return DEFAULT_WORKING_HOURS;
+    const parsed = JSON.parse(raw) as Partial<WorkingHoursConfig>;
+    const startMin = timeToMinutes(parsed.startHour ?? '');
+    const endMin = timeToMinutes(parsed.endHour ?? '');
+    if (
+      typeof parsed.startHour === 'string' &&
+      typeof parsed.endHour === 'string' &&
+      endMin > startMin &&
+      typeof parsed.minSlotMinutes === 'number' &&
+      parsed.minSlotMinutes >= 15 &&
+      Array.isArray(parsed.workingDays)
+    ) {
+      return {
+        startHour: parsed.startHour,
+        endHour: parsed.endHour,
+        minSlotMinutes: parsed.minSlotMinutes,
+        workingDays: parsed.workingDays.filter(
+          (d): d is number => typeof d === 'number' && d >= 0 && d <= 6
+        ),
+      };
+    }
+  } catch {
+    // Fallback a configuración por defecto
+  }
+  return DEFAULT_WORKING_HOURS;
+}
+
+export function saveWorkingHoursConfig(config: WorkingHoursConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      WORKING_HOURS_STORAGE_KEY,
+      JSON.stringify(config)
+    );
+  } catch {
+    // Ignora errores de cuota en modo privado
+  }
+}
+
+function normalizeName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+export function computeProfessionalDayAvailability(
+  professional: string,
+  dayAppointments: Appointment[],
+  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS
+): ProfessionalDayAvailability {
+  const workStart = timeToMinutes(config.startHour);
+  const workEnd = Math.max(workStart + 60, timeToMinutes(config.endHour));
+  const totalMinutes = workEnd - workStart;
+  const minSlot = Math.max(15, config.minSlotMinutes);
+
+  const normalizedProf = normalizeName(professional);
+  const activeApts = dayAppointments.filter(
+    (apt) =>
+      apt.status !== 'Cancelado' &&
+      normalizeName(apt.professional) === normalizedProf
+  );
+
+  // Construye intervalos ocupados dentro de la jornada laboral
+  const rawIntervals: Array<[number, number]> = [];
+  for (const apt of activeApts) {
+    const start = timeToMinutes(apt.time);
+    const end = start + Math.max(15, Number(apt.duration) || 60);
+    const clampedStart = Math.max(workStart, start);
+    const clampedEnd = Math.min(workEnd, end);
+    if (clampedEnd > clampedStart) {
+      rawIntervals.push([clampedStart, clampedEnd]);
+    }
+  }
+
+  rawIntervals.sort((a, b) => a[0] - b[0]);
+
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of rawIntervals) {
+    const last = merged[merged.length - 1];
+    if (!last || start > last[1]) {
+      merged.push([start, end]);
+    } else if (end > last[1]) {
+      last[1] = end;
+    }
+  }
+
+  let occupiedMinutes = 0;
+  for (const [start, end] of merged) {
+    occupiedMinutes += end - start;
+  }
+
+  // Calcula ventanas libres suficientemente largas para al menos un turno
+  const freeWindows: TimeWindow[] = [];
+  let cursor = workStart;
+  for (const [start, end] of merged) {
+    if (start - cursor >= minSlot) {
+      freeWindows.push({
+        startMinutes: cursor,
+        endMinutes: start,
+        start: minutesToTime(cursor),
+        end: minutesToTime(start),
+        minutes: start - cursor,
+      });
+    }
+    cursor = Math.max(cursor, end);
+  }
+  if (workEnd - cursor >= minSlot) {
+    freeWindows.push({
+      startMinutes: cursor,
+      endMinutes: workEnd,
+      start: minutesToTime(cursor),
+      end: minutesToTime(workEnd),
+      minutes: workEnd - cursor,
+    });
+  }
+
+  const availableSlots = freeWindows.reduce(
+    (sum, win) => sum + Math.floor(win.minutes / minSlot),
+    0
+  );
+  const occupancyPct =
+    totalMinutes > 0
+      ? Math.min(100, Math.round((occupiedMinutes / totalMinutes) * 100))
+      : 0;
+  const isFull = freeWindows.length === 0;
+
+  let status: Exclude<DayAvailabilityStatus, 'closed'> = 'available';
+  if (isFull) {
+    status = 'full';
+  } else if (activeApts.length > 0) {
+    status = 'partial';
+  }
+
+  return {
+    professional,
+    activeAppointments: activeApts.length,
+    occupiedMinutes,
+    totalMinutes,
+    occupancyPct,
+    freeWindows,
+    availableSlots,
+    isFull,
+    status,
+  };
+}
+
+export function computeDayAvailability(
+  dateISO: string,
+  scopedProfessionals: string[],
+  dayAppointments: Appointment[],
+  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS
+): DayAvailabilitySummary {
+  const dayOfWeek = getDayOfWeekFromISO(dateISO);
+  const isClosedDay = !config.workingDays.includes(dayOfWeek);
+  const activeDayAppointments = dayAppointments.filter(
+    (apt) => apt.status !== 'Cancelado'
+  );
+
+  // Asegura que siempre exista al menos un profesional de referencia para el cálculo
+  const profList =
+    scopedProfessionals.length > 0
+      ? scopedProfessionals
+      : Array.from(
+          new Set(
+            activeDayAppointments
+              .map((apt) => apt.professional)
+              .filter(Boolean)
+          )
+        );
+
+  const byProfessional = profList.map((prof) =>
+    computeProfessionalDayAvailability(prof, activeDayAppointments, config)
+  );
+
+  const totalOccupiedMinutes = byProfessional.reduce(
+    (sum, p) => sum + p.occupiedMinutes,
+    0
+  );
+  const totalCapacityMinutes = byProfessional.reduce(
+    (sum, p) => sum + p.totalMinutes,
+    0
+  );
+  const totalAvailableSlots = byProfessional.reduce(
+    (sum, p) => sum + p.availableSlots,
+    0
+  );
+  const occupancyPct =
+    totalCapacityMinutes > 0
+      ? Math.min(
+          100,
+          Math.round((totalOccupiedMinutes / totalCapacityMinutes) * 100)
+        )
+      : 0;
+
+  let status: DayAvailabilityStatus;
+  if (isClosedDay && activeDayAppointments.length === 0) {
+    status = 'closed';
+  } else if (activeDayAppointments.length === 0) {
+    status = 'available';
+  } else if (byProfessional.length > 0 && byProfessional.every((p) => p.isFull)) {
+    status = 'full';
+  } else {
+    status = 'partial';
+  }
+
+  return {
+    date: dateISO,
+    status,
+    isClosedDay,
+    activeAppointments: activeDayAppointments.length,
+    totalOccupiedMinutes,
+    totalCapacityMinutes,
+    occupancyPct,
+    totalAvailableSlots,
+    byProfessional,
+  };
+}
+
+export function buildCalendarMonthCells(
+  year: number,
+  monthIndex: number
+): CalendarCell[] {
+  const firstDay = new Date(year, monthIndex, 1);
+  // Lunes = 0 ... Domingo = 6
+  const startOffset = (firstDay.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const prevMonthDays = new Date(year, monthIndex, 0).getDate();
+
+  const totalCells = startOffset + daysInMonth <= 35 ? 35 : 42;
+  const cells: CalendarCell[] = [];
+
+  for (let i = 0; i < totalCells; i++) {
+    if (i < startOffset) {
+      const day = prevMonthDays - startOffset + i + 1;
+      const d = new Date(year, monthIndex - 1, day);
+      cells.push({
+        iso: toISODate(d.getFullYear(), d.getMonth(), d.getDate()),
+        day: d.getDate(),
+        inCurrentMonth: false,
+      });
+    } else if (i < startOffset + daysInMonth) {
+      const day = i - startOffset + 1;
+      cells.push({
+        iso: toISODate(year, monthIndex, day),
+        day,
+        inCurrentMonth: true,
+      });
+    } else {
+      const day = i - (startOffset + daysInMonth) + 1;
+      const d = new Date(year, monthIndex + 1, day);
+      cells.push({
+        iso: toISODate(d.getFullYear(), d.getMonth(), d.getDate()),
+        day: d.getDate(),
+        inCurrentMonth: false,
+      });
+    }
+  }
+
+  return cells;
+}
+
+export function findAppointmentConflicts(
+  appointments: Appointment[],
+  candidate: {
+    date: string;
+    time: string;
+    duration: number;
+    professional: string;
+  },
+  excludeId?: string | null
+): Appointment[] {
+  const candStart = timeToMinutes(candidate.time);
+  const candEnd = candStart + Math.max(15, candidate.duration || 60);
+  const normalizedProf = normalizeName(candidate.professional);
+
+  return appointments.filter((apt) => {
+    if (excludeId && apt.id === excludeId) return false;
+    if (apt.status === 'Cancelado') return false;
+    if (apt.date !== candidate.date) return false;
+    if (normalizeName(apt.professional) !== normalizedProf) return false;
+
+    const aptStart = timeToMinutes(apt.time);
+    const aptEnd = aptStart + Math.max(15, apt.duration || 60);
+    return candStart < aptEnd && aptStart < candEnd;
+  });
+}

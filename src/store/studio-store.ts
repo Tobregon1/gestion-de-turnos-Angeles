@@ -70,6 +70,8 @@ interface StudioState {
     open: boolean;
     editingId: string | null;
     defaultDate?: string;
+    defaultTime?: string;
+    defaultProfessional?: string;
   };
   checkoutModal: {
     open: boolean;
@@ -140,7 +142,12 @@ interface StudioState {
   deleteTransaction: (id: string) => Promise<void>;
 
   // Control de modales
-  openAppointmentModal: (editingId?: string | null, defaultDate?: string) => void;
+  openAppointmentModal: (
+    editingId?: string | null,
+    defaultDate?: string,
+    defaultTime?: string,
+    defaultProfessional?: string
+  ) => void;
   closeAppointmentModal: () => void;
   openCheckoutModal: (appointmentId: string) => void;
   closeCheckoutModal: () => void;
@@ -656,12 +663,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
-  openAppointmentModal: (editingId = null, defaultDate) =>
+  openAppointmentModal: (
+    editingId = null,
+    defaultDate,
+    defaultTime,
+    defaultProfessional
+  ) =>
     set({
       appointmentModal: {
         open: true,
         editingId: editingId ?? null,
         defaultDate,
+        defaultTime,
+        defaultProfessional,
       },
     }),
   closeAppointmentModal: () =>

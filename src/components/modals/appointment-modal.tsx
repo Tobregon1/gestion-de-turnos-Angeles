@@ -1,11 +1,14 @@
 'use client';
 
+import { AlertTriangle } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
+import { findAppointmentConflicts } from '@/lib/availability';
 import { formatARS, getTodayISO } from '@/lib/formatters';
 import {
   canAccessService,
+  getRoleRubros,
   getStaffOptionsForRubro,
 } from '@/lib/permissions';
 import { appointmentInputSchema } from '@/lib/validators';
@@ -20,15 +23,20 @@ const LABEL_CLASS =
 function AppointmentModalForm({
   editing,
   defaultDate,
+  defaultTime,
+  defaultProfessional,
   onClose,
 }: {
   editing: Appointment | null;
   defaultDate?: string;
+  defaultTime?: string;
+  defaultProfessional?: string;
   onClose: () => void;
 }) {
   const currentUser = useStudioStore((s) => s.currentUser);
   const clients = useStudioStore((s) => s.clients);
   const allServices = useStudioStore((s) => s.services);
+  const appointments = useStudioStore((s) => s.appointments);
   const staff = useStudioStore((s) => s.staff);
   const professionalsFallback = useStudioStore((s) => s.professionals);
   const saveAppointment = useStudioStore((s) => s.saveAppointment);
@@ -38,10 +46,28 @@ function AppointmentModalForm({
     [allServices, currentUser]
   );
 
-  const initialService = editing
-    ? allowedServices.find((s) => s.id === editing.serviceId) ??
-      allowedServices[0]
-    : allowedServices[0];
+  // Si viene una profesional preseleccionada desde el calendario, prioriza un servicio de su rubro
+  const initialService = (() => {
+    if (editing) {
+      return (
+        allowedServices.find((s) => s.id === editing.serviceId) ??
+        allowedServices[0]
+      );
+    }
+    if (defaultProfessional) {
+      const targetStaff = staff.find(
+        (m) => m.displayName === defaultProfessional
+      );
+      if (targetStaff) {
+        const profRubros = getRoleRubros(targetStaff.role);
+        const match = allowedServices.find((s) =>
+          profRubros.includes(s.category)
+        );
+        if (match) return match;
+      }
+    }
+    return allowedServices[0];
+  })();
 
   const getProfessionalChoices = (rubro?: 'Manicura' | 'Peluquería') => {
     const matched = getStaffOptionsForRubro(staff, rubro).map(
@@ -71,9 +97,10 @@ function AppointmentModalForm({
   const [date, setDate] = useState(
     editing?.date || defaultDate || getTodayISO()
   );
-  const [time, setTime] = useState(editing?.time || '11:00');
+  const [time, setTime] = useState(editing?.time || defaultTime || '11:00');
   const [professional, setProfessional] = useState(
     editing?.professional ||
+      defaultProfessional ||
       (currentUser &&
       initialProfChoices.includes(currentUser.displayName)
         ? currentUser.displayName
@@ -98,6 +125,20 @@ function AppointmentModalForm({
     }
     return base;
   }, [staff, selectedService?.category, professionalsFallback, professional]);
+
+  const conflicts = useMemo(() => {
+    if (!date || !time || !professional || status === 'Cancelado') return [];
+    return findAppointmentConflicts(
+      appointments,
+      {
+        date,
+        time,
+        duration: Number(duration) || 60,
+        professional,
+      },
+      editing?.id ?? null
+    );
+  }, [appointments, date, time, duration, professional, status, editing?.id]);
 
   const handleServiceChange = (nextServiceId: string) => {
     setServiceId(nextServiceId);
@@ -158,6 +199,22 @@ function AppointmentModalForm({
       {formError ? (
         <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
           {formError}
+        </div>
+      ) : null}
+
+      {conflicts.length > 0 ? (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold">
+              Superposición de horario detectada para {professional}
+            </p>
+            <p className="text-amber-800/90 mt-0.5">
+              Ya tiene {conflicts.length}{' '}
+              {conflicts.length === 1 ? 'turno ocupado' : 'turnos ocupados'} en
+              esa franja (ej. {conflicts[0].time}, {conflicts[0].duration} min).
+            </p>
+          </div>
         </div>
       ) : null}
 
@@ -347,9 +404,11 @@ export function AppointmentModal() {
     >
       {modal.open ? (
         <AppointmentModalForm
-          key={`${editing?.id ?? 'new'}-${modal.defaultDate ?? ''}`}
+          key={`${editing?.id ?? 'new'}-${modal.defaultDate ?? ''}-${modal.defaultTime ?? ''}-${modal.defaultProfessional ?? ''}`}
           editing={editing}
           defaultDate={modal.defaultDate}
+          defaultTime={modal.defaultTime}
+          defaultProfessional={modal.defaultProfessional}
           onClose={close}
         />
       ) : null}
