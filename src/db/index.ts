@@ -43,6 +43,9 @@ export function getDb(): StudioDb {
   poolInstance = new Pool({
     connectionString,
     max: 10,
+    idleTimeoutMillis: 20_000,
+    connectionTimeoutMillis: 8_000,
+    allowExitOnIdle: true,
     ssl: shouldUseSsl(connectionString)
       ? { rejectUnauthorized: false }
       : undefined,

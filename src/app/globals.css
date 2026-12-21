@@ -93,6 +93,12 @@
   animation: modalReveal 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+/* Evita layout/paint de tarjetas fuera de pantalla en listas largas */
+.list-item-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 128px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .view-fade-in,
   .modal-reveal {

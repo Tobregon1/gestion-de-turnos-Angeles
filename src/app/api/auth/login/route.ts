@@ -1,6 +1,6 @@
 import { metric } from '@vercel/functions';
 import { NextResponse } from 'next/server';
-import { authenticateUserRecord } from '@/db/queries';
+import { authenticateUserRecord, fetchStudioSnapshot } from '@/db/queries';
 import { ensureDatabaseResponse, handleApiError } from '@/lib/api-helpers';
 import { createSessionCookie } from '@/lib/auth-server';
 import { loginInputSchema } from '@/lib/validators';
@@ -14,10 +14,13 @@ export async function POST(request: Request) {
     const body = await request.json();
     const parsed = loginInputSchema.parse(body);
     const user = await authenticateUserRecord(parsed.username, parsed.password);
-    await createSessionCookie(user);
+    const [, snapshot] = await Promise.all([
+      createSessionCookie(user),
+      fetchStudioSnapshot(user),
+    ]);
 
     metric('studio.auth.login', 1, { outcome: 'success', role: user.role });
-    return NextResponse.json({ data: user });
+    return NextResponse.json({ data: user, snapshot });
   } catch (error) {
     metric('studio.auth.login', 1, { outcome: 'error' });
     return handleApiError(error);

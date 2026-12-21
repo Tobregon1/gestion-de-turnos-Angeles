@@ -51,7 +51,9 @@ interface LocalStoredUser extends StudioUser {
 
 export interface StudioRepository {
   getCurrentUser(): Promise<StudioUser | null>;
-  login(input: LoginFormInput): Promise<StudioUser>;
+  login(
+    input: LoginFormInput
+  ): Promise<{ user: StudioUser; snapshot: StudioSnapshot }>;
   logout(): Promise<void>;
   loadSnapshot(): Promise<StudioSnapshot>;
   createUser(input: CreateUserFormInput): Promise<StudioUser>;
@@ -298,7 +300,9 @@ function createLocalStudioRepository(): StudioRepository {
       }
 
       writeLocalSessionUserId(found.id);
-      return toPublicUser(found);
+      const user = toPublicUser(found);
+      const snapshot = filterSnapshotForUser(readRawLocalSnapshot(), user);
+      return { user, snapshot };
     },
 
     async logout() {
@@ -881,11 +885,21 @@ function createApiStudioRepository(): StudioRepository {
     },
 
     async login(input) {
-      const res = await apiRequest<{ data: StudioUser }>('/api/auth/login', {
+      const res = await apiRequest<{
+        data: StudioUser;
+        snapshot?: StudioSnapshot;
+      }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify(input),
       });
-      return res.data;
+      const snapshot =
+        res.snapshot ??
+        (
+          await apiRequest<{ data: StudioSnapshot }>('/api/studio', {
+            cache: 'no-store',
+          })
+        ).data;
+      return { user: res.data, snapshot };
     },
 
     async logout() {

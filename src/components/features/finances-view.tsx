@@ -17,12 +17,11 @@ import {
   TransactionCategoryBadge,
 } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
-import { BRAND } from '@/lib/brand';
 import {
   computeProfessionalBilling,
-  downloadTransactionsExcel,
   MANUAL_INCOME_LABEL,
-} from '@/lib/excel-export';
+} from '@/lib/billing';
+import { BRAND } from '@/lib/brand';
 import { formatARS, formatDateAR, getTodayISO } from '@/lib/formatters';
 import {
   canAccessTransaction,
@@ -220,7 +219,7 @@ export function FinancesView() {
     professionalByTxId,
   ]);
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (filteredTransactions.length === 0) {
       toast.info('No hay movimientos para exportar con el filtro actual');
       return;
@@ -255,6 +254,8 @@ export function FinancesView() {
       filterProfessional === 'Todos' ? knownProfessionals : []
     );
 
+    // Carga el generador OOXML/ZIP bajo demanda solo al exportar
+    const { downloadTransactionsExcel } = await import('@/lib/excel-export');
     downloadTransactionsExcel(filteredTransactions, {
       filename,
       filterDescription: descriptionParts.join(' · '),
@@ -546,7 +547,7 @@ export function FinancesView() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={handleExportExcel}
+              onClick={() => void handleExportExcel()}
               className="rounded-2xl px-4 py-2.5 border-emerald-200/90 text-emerald-700 hover:bg-emerald-50/70"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-600" />

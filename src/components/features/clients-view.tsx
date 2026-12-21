@@ -193,7 +193,7 @@ export function ClientsView() {
             return (
               <div
                 key={cli.id}
-                className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft hover:border-blush-200 transition-colors space-y-4"
+                className="list-item-virtual bg-white rounded-3xl p-6 border border-beige-100 shadow-soft hover:border-blush-200 transition-colors space-y-4"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3.5 min-w-0">

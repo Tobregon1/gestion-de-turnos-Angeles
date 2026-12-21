@@ -5,7 +5,7 @@ import {
   ChevronRight,
   SlidersHorizontal,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   buildCalendarMonthCells,
   computeDayAvailability,
@@ -67,7 +67,7 @@ function parseYearMonth(isoDate: string): { year: number; month: number } {
   return { year: now.getFullYear(), month: now.getMonth() };
 }
 
-export function AvailabilityCalendar({
+export const AvailabilityCalendar = memo(function AvailabilityCalendar({
   selectedDate,
   showAllDates,
   onSelectDate,
@@ -428,4 +428,4 @@ export function AvailabilityCalendar({
       </div>
     </section>
   );
-}
+});

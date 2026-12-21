@@ -1,4 +1,15 @@
-import { and, asc, desc, eq, gte, like, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  like,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { getDb } from '@/db';
 import {
   appointments,
@@ -17,6 +28,7 @@ import {
   DEFAULT_WEEKLY_SCHEDULE,
   generateBookingCode,
   intervalsOverlap,
+  normalizePhoneDigits,
   normalizeWeeklySchedule,
   phonesMatch,
   timeToMinutes,
@@ -72,7 +84,33 @@ export class DomainError extends Error {
   }
 }
 
-function mapUser(row: typeof users.$inferSelect): StudioUser {
+const PUBLIC_USER_COLUMNS = {
+  id: users.id,
+  username: users.username,
+  displayName: users.displayName,
+  role: users.role,
+  active: users.active,
+  createdAt: users.createdAt,
+};
+
+const STAFF_USER_COLUMNS = {
+  id: users.id,
+  displayName: users.displayName,
+  role: users.role,
+  active: users.active,
+};
+
+type PublicUserRow = Pick<
+  typeof users.$inferSelect,
+  'id' | 'username' | 'displayName' | 'role' | 'active' | 'createdAt'
+>;
+
+type StaffUserRow = Pick<
+  typeof users.$inferSelect,
+  'id' | 'displayName' | 'role' | 'active'
+>;
+
+function mapUser(row: PublicUserRow): StudioUser {
   return {
     id: row.id,
     username: row.username,
@@ -83,7 +121,7 @@ function mapUser(row: typeof users.$inferSelect): StudioUser {
   };
 }
 
-function mapStaff(row: typeof users.$inferSelect): StaffMember {
+function mapStaff(row: StaffUserRow): StaffMember {
   return {
     id: row.id,
     displayName: row.displayName,
@@ -169,7 +207,7 @@ function mapScheduleRow(
 export async function fetchAllUsers(): Promise<StudioUser[]> {
   const db = getDb();
   const rows = await db
-    .select()
+    .select(PUBLIC_USER_COLUMNS)
     .from(users)
     .orderBy(asc(users.role), asc(users.displayName));
   return rows.map(mapUser);
@@ -177,7 +215,10 @@ export async function fetchAllUsers(): Promise<StudioUser[]> {
 
 export async function fetchUserById(id: string): Promise<StudioUser | null> {
   const db = getDb();
-  const [row] = await db.select().from(users).where(eq(users.id, id));
+  const [row] = await db
+    .select(PUBLIC_USER_COLUMNS)
+    .from(users)
+    .where(eq(users.id, id));
   return row ? mapUser(row) : null;
 }
 
@@ -359,8 +400,8 @@ export async function deleteUserRecord(
   });
 }
 
-export async function fetchStudioSnapshot(
-  currentUser?: StudioUser
+async function buildStudioSnapshotFromDb(
+  includeTransactions: boolean
 ): Promise<StudioSnapshot> {
   const db = getDb();
 
@@ -373,7 +414,10 @@ export async function fetchStudioSnapshot(
     scheduleRows,
     blockedRows,
   ] = await Promise.all([
-    db.select().from(users).orderBy(asc(users.role), asc(users.displayName)),
+    db
+      .select(PUBLIC_USER_COLUMNS)
+      .from(users)
+      .orderBy(asc(users.role), asc(users.displayName)),
     db
       .select()
       .from(services)
@@ -383,10 +427,12 @@ export async function fetchStudioSnapshot(
       .select()
       .from(appointments)
       .orderBy(asc(appointments.date), asc(appointments.time)),
-    db
-      .select()
-      .from(transactions)
-      .orderBy(desc(transactions.date), desc(transactions.createdAt)),
+    includeTransactions
+      ? db
+          .select()
+          .from(transactions)
+          .orderBy(desc(transactions.date), desc(transactions.createdAt))
+      : Promise.resolve([]),
     db
       .select()
       .from(scheduleSettings)
@@ -404,7 +450,7 @@ export async function fetchStudioSnapshot(
     .filter((m) => m.active && m.role !== 'admin')
     .map((m) => m.displayName);
 
-  const fullSnapshot: StudioSnapshot = {
+  return {
     professionals:
       activeProfessionals.length > 0
         ? activeProfessionals
@@ -418,10 +464,47 @@ export async function fetchStudioSnapshot(
     schedule: mapScheduleRow(scheduleRows[0]),
     blockedDates: blockedRows.map(mapBlockedDate),
   };
+}
+
+export async function fetchStudioSnapshot(
+  currentUser?: StudioUser
+): Promise<StudioSnapshot> {
+  const includeTransactions = !currentUser || currentUser.role === 'admin';
+  const fullSnapshot = await buildStudioSnapshotFromDb(includeTransactions);
 
   return currentUser
     ? filterSnapshotForUser(fullSnapshot, currentUser)
     : fullSnapshot;
+}
+
+/**
+ * Carga usuario autenticado + snapshot inicial en un ÚNICO round-trip paralelo a Supabase.
+ * Evita las 2 consultas secuenciales (getSessionUser -> fetchStudioSnapshot) en SSR.
+ */
+export async function fetchAuthenticatedStudioState(
+  userId: string,
+  hintedRole: UserRole
+): Promise<{ user: StudioUser; snapshot: StudioSnapshot } | null> {
+  const wantTransactions = hintedRole === 'admin';
+  const fullSnapshot = await buildStudioSnapshotFromDb(wantTransactions);
+
+  const user = fullSnapshot.users?.find((u) => u.id === userId && u.active);
+  if (!user) return null;
+
+  // Caso raro: promovido a admin luego de emitirse la cookie
+  if (user.role === 'admin' && !wantTransactions) {
+    const db = getDb();
+    const txRows = await db
+      .select()
+      .from(transactions)
+      .orderBy(desc(transactions.date), desc(transactions.createdAt));
+    fullSnapshot.transactions = txRows.map(mapTransaction);
+  }
+
+  return {
+    user,
+    snapshot: filterSnapshotForUser(fullSnapshot, user),
+  };
 }
 
 export async function fetchServiceById(id: string): Promise<Service | null> {
@@ -982,7 +1065,7 @@ export async function fetchPublicBookingCatalog(): Promise<PublicBookingCatalog>
         .from(services)
         .orderBy(asc(services.category), asc(services.name)),
       db
-        .select()
+        .select(STAFF_USER_COLUMNS)
         .from(users)
         .where(eq(users.active, true))
         .orderBy(asc(users.displayName)),
@@ -1049,9 +1132,18 @@ export async function createPublicBookingBatchRecord(
         ];
 
   return db.transaction(async (tx) => {
-    const allServices = await tx.select().from(services);
+    const requestedServiceIds = Array.from(
+      new Set(rawItems.map((i) => i.serviceId))
+    );
+    const matchedServices =
+      requestedServiceIds.length > 0
+        ? await tx
+            .select()
+            .from(services)
+            .where(inArray(services.id, requestedServiceIds))
+        : [];
     const activeUsers = await tx
-      .select()
+      .select(STAFF_USER_COLUMNS)
       .from(users)
       .where(eq(users.active, true));
     const dayAppointments = await tx
@@ -1075,7 +1167,7 @@ export async function createPublicBookingBatchRecord(
 
     const schedule = mapScheduleRow(scheduleRow);
     const dayBlockedDates = dayBlockedRows.map(mapBlockedDate);
-    const serviceMap = new Map(allServices.map((s) => [s.id, s]));
+    const serviceMap = new Map(matchedServices.map((s) => [s.id, s]));
 
     // Resuelve y valida cada servicio + profesional
     const resolvedItems = rawItems
@@ -1166,9 +1258,24 @@ export async function createPublicBookingBatchRecord(
       }
     }
 
-    // Reutiliza clienta existente por teléfono o crea una nueva ficha
-    const allClients = await tx.select().from(clients);
-    const existingClient = allClients.find((cli) =>
+    // Reutiliza clienta existente por teléfono (filtrado directo en SQL sin leer toda la tabla)
+    const inputDigits = normalizePhoneDigits(input.phone);
+    const candidateClients = inputDigits
+      ? inputDigits.length >= 8
+        ? await tx
+            .select()
+            .from(clients)
+            .where(
+              sql`RIGHT(REGEXP_REPLACE(${clients.phone}, '[^0-9]', '', 'g'), 8) = ${inputDigits.slice(-8)}`
+            )
+        : await tx
+            .select()
+            .from(clients)
+            .where(
+              sql`REGEXP_REPLACE(${clients.phone}, '[^0-9]', '', 'g') = ${inputDigits}`
+            )
+      : [];
+    const existingClient = candidateClients.find((cli) =>
       phonesMatch(cli.phone, input.phone)
     );
 
@@ -1292,13 +1399,26 @@ export async function lookupPublicBookingsRecord(
     );
   }
 
-  const [allClients, allServices] = await Promise.all([
-    db.select().from(clients),
-    db.select().from(services),
+  const clientIds = Array.from(
+    new Set(aptRows.map((r) => r.clientId).filter((v): v is string => Boolean(v)))
+  );
+  const serviceIds = Array.from(
+    new Set(
+      aptRows.map((r) => r.serviceId).filter((v): v is string => Boolean(v))
+    )
+  );
+
+  const [matchedClients, matchedServices] = await Promise.all([
+    clientIds.length > 0
+      ? db.select().from(clients).where(inArray(clients.id, clientIds))
+      : Promise.resolve([]),
+    serviceIds.length > 0
+      ? db.select().from(services).where(inArray(services.id, serviceIds))
+      : Promise.resolve([]),
   ]);
 
-  const clientMap = new Map(allClients.map((c) => [c.id, c]));
-  const serviceMap = new Map(allServices.map((s) => [s.id, s]));
+  const clientMap = new Map(matchedClients.map((c) => [c.id, c]));
+  const serviceMap = new Map(matchedServices.map((s) => [s.id, s]));
 
   const matched: PublicBookingRecord[] = [];
   for (const aptRow of aptRows) {

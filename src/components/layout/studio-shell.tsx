@@ -1,19 +1,12 @@
 'use client';
 
 import { Sparkles } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
-import { LoginView } from '@/components/features/login-view';
 import { Header } from '@/components/layout/header';
 import { Sidebar } from '@/components/layout/sidebar';
-import { AppointmentModal } from '@/components/modals/appointment-modal';
-import { CheckoutModal } from '@/components/modals/checkout-modal';
-import { ClientModal } from '@/components/modals/client-modal';
-import { ServiceModal } from '@/components/modals/service-modal';
-import { ShareBookingModal } from '@/components/modals/share-booking-modal';
-import { TransactionModal } from '@/components/modals/transaction-modal';
-import { UserModal } from '@/components/modals/user-modal';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { StudioModals } from '@/components/layout/studio-modals';
 import { BRAND } from '@/lib/brand';
 import { canViewDashboard, getDefaultHomeRoute } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
@@ -22,6 +15,12 @@ import type {
   StudioSnapshot,
   StudioUser,
 } from '@/types/studio';
+
+const LoginView = dynamic(
+  () =>
+    import('@/components/features/login-view').then((m) => m.LoginView),
+  { ssr: true }
+);
 
 interface StudioShellProps {
   storageMode: StorageMode;
@@ -38,7 +37,6 @@ export function StudioShell({
 }: StudioShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const isPublicBookingRoute = pathname.startsWith('/reservar');
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const initialize = useStudioStore((s) => s.initialize);
@@ -47,7 +45,6 @@ export function StudioShell({
   const currentUser = useStudioStore((s) => s.currentUser);
 
   const shouldRedirectToHome =
-    !isPublicBookingRoute &&
     hydrated &&
     Boolean(currentUser) &&
     pathname === '/' &&
@@ -60,28 +57,22 @@ export function StudioShell({
   }, [shouldRedirectToHome, currentUser, router]);
 
   useEffect(() => {
-    if (isPublicBookingRoute) return;
     void initialize(storageMode, initialUser, initialData);
-  }, [isPublicBookingRoute, initialize, storageMode, initialUser, initialData]);
+  }, [initialize, storageMode, initialUser, initialData]);
 
-  // Refresca datos al volver a la pestaña para ver al instante nuevas reservas web
+  // Refresca datos al volver a la pestaña (máximo cada 45s para evitar refetch excesivo)
   useEffect(() => {
-    if (isPublicBookingRoute || !currentUser) return;
+    if (!currentUser) return;
     let lastSync = Date.now();
     const handleFocus = () => {
       const now = Date.now();
-      if (now - lastSync < 15_000) return;
+      if (now - lastSync < 45_000) return;
       lastSync = now;
       void refreshSnapshot({ silent: true });
     };
-    window.addEventListener('focus', handleFocus);
+    window.addEventListener('focus', handleFocus, { passive: true });
     return () => window.removeEventListener('focus', handleFocus);
-  }, [isPublicBookingRoute, currentUser, refreshSnapshot]);
-
-  // El portal público de reservas no requiere inicio de sesión ni menú interno
-  if (isPublicBookingRoute) {
-    return <>{children}</>;
-  }
+  }, [currentUser, refreshSnapshot]);
 
   if (!hydrated) {
     return (
@@ -131,15 +122,8 @@ export function StudioShell({
         </main>
       </div>
 
-      {/* Modales globales compartidos */}
-      <AppointmentModal />
-      <CheckoutModal />
-      <ServiceModal />
-      <ClientModal />
-      <TransactionModal />
-      <UserModal />
-      <ShareBookingModal />
-      <ConfirmDialog />
+      {/* Modales cargados bajo demanda únicamente al abrirse */}
+      <StudioModals />
     </div>
   );
 }

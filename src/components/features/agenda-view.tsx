@@ -16,15 +16,23 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
+import { useCallback, useMemo, useState } from 'react';
 import { AvailabilityCalendar } from '@/components/features/availability-calendar';
-import { ScheduleSettingsModal } from '@/components/modals/schedule-modal';
 import {
   CategoryBadge,
   DepositBadge,
   StatusBadge,
   WebBookingBadge,
 } from '@/components/ui/badges';
+
+const ScheduleSettingsModal = dynamic(
+  () =>
+    import('@/components/modals/schedule-modal').then(
+      (m) => m.ScheduleSettingsModal
+    ),
+  { ssr: false }
+);
 import { Button } from '@/components/ui/button';
 import {
   computeDayAvailability,
@@ -90,6 +98,15 @@ export function AgendaView() {
     open: boolean;
     tab: 'hours' | 'blocks';
   }>({ open: false, tab: 'hours' });
+
+  const handleSelectCalendarDate = useCallback((iso: string) => {
+    setFilterDate(iso);
+    setShowAllDates(false);
+  }, []);
+
+  const handleOpenSettings = useCallback((tab: 'hours' | 'blocks' = 'hours') => {
+    setSettingsModal({ open: true, tab });
+  }, []);
 
   const allowedRubros = getAllowedRubros(currentUser);
   const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
@@ -344,17 +361,12 @@ export function AgendaView() {
           <AvailabilityCalendar
             selectedDate={filterDate}
             showAllDates={showAllDates}
-            onSelectDate={(iso) => {
-              setFilterDate(iso);
-              setShowAllDates(false);
-            }}
+            onSelectDate={handleSelectCalendarDate}
             appointments={calendarAppointments}
             scopedProfessionals={scopedProfessionals}
             schedule={schedule}
             blockedDates={blockedDates}
-            onOpenSettings={(tab = 'hours') =>
-              setSettingsModal({ open: true, tab })
-            }
+            onOpenSettings={handleOpenSettings}
             scopeDescription={scopeDescription}
           />
         </div>
@@ -666,7 +678,7 @@ export function AgendaView() {
                 return (
                   <div
                     key={apt.id}
-                    className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft hover:border-blush-200 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    className="list-item-virtual bg-white rounded-3xl p-5 border border-beige-100 shadow-soft hover:border-blush-200 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
                   >
                     <div className="flex items-start gap-4">
                       <div className="px-3.5 py-2.5 rounded-2xl bg-beige-50 border border-beige-100 text-center min-w-[82px]">
@@ -817,12 +829,14 @@ export function AgendaView() {
         </div>
       </div>
 
-      <ScheduleSettingsModal
-        open={settingsModal.open}
-        initialTab={settingsModal.tab}
-        defaultDate={filterDate}
-        onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
-      />
+      {settingsModal.open ? (
+        <ScheduleSettingsModal
+          open={settingsModal.open}
+          initialTab={settingsModal.tab}
+          defaultDate={filterDate}
+          onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
+        />
+      ) : null}
     </div>
   );
 }

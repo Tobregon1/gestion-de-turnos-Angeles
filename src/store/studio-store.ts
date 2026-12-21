@@ -329,8 +329,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const repo = getStudioRepository(get().storageMode);
     set({ loading: true, error: null });
     try {
-      const user = await repo.login(input);
-      const snapshot = await repo.loadSnapshot();
+      const { user, snapshot } = await repo.login(input);
       set({
         currentUser: user,
         professionals: snapshot.professionals,
