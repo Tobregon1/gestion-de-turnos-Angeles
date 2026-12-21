@@ -49,12 +49,15 @@ CREATE TABLE IF NOT EXISTS appointments (
   client_id TEXT REFERENCES clients(id) ON DELETE SET NULL,
   service_id TEXT REFERENCES services(id) ON DELETE SET NULL,
   price INTEGER NOT NULL CHECK (price >= 0),
+  deposit INTEGER NOT NULL DEFAULT 0 CHECK (deposit >= 0),
+  deposit_method TEXT
+    CHECK (deposit_method IS NULL OR deposit_method IN ('Efectivo', 'Transferencia', 'Tarjeta / Mercado Pago')),
   duration INTEGER NOT NULL CHECK (duration >= 15),
   date TEXT NOT NULL,
   time TEXT NOT NULL,
   professional TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'Confirmado'
-    CHECK (status IN ('Confirmado', 'En Atención', 'Completado', 'Cancelado')),
+    CHECK (status IN ('Confirmado', 'En Atención', 'Completado', 'Cancelado', 'No asistió')),
   notes TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'salon'
     CHECK (source IN ('salon', 'web')),

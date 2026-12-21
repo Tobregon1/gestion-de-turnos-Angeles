@@ -125,6 +125,8 @@ export interface AppointmentReminderParams {
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   bookingCode?: string | null;
+  price?: number;
+  deposit?: number;
 }
 
 export function buildAppointmentReminderMessage(
@@ -133,9 +135,21 @@ export function buildAppointmentReminderMessage(
   const firstName = params.clientName.trim().split(/\s+/)[0] || '';
   const greeting = firstName ? `¡Hola ${firstName}!` : '¡Hola!';
   const datePhrase = formatReminderDatePhrase(params.date);
+  const deposit = Math.max(0, params.deposit ?? 0);
+  const price = Math.max(0, params.price ?? 0);
+  const remaining = Math.max(0, price - deposit);
+
   const lines = [
     `${greeting} Te recordamos tu turno de ${params.serviceName} con ${params.professional} ${datePhrase} a las ${params.time} hs en ${BRAND.name} ✨`,
+    `📍 Dirección: ${BRAND.address}`,
   ];
+  if (deposit > 0) {
+    lines.push(
+      remaining > 0
+        ? `Seña abonada: ${formatARS(deposit)} · Saldo restante: ${formatARS(remaining)}`
+        : `Turno abonado en su totalidad (${formatARS(deposit)})`
+    );
+  }
   if (params.bookingCode) {
     lines.push(`Código de reserva: ${params.bookingCode}`);
   }

@@ -483,7 +483,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   saveAppointment: async (input, editingId) => {
-    const repo = getStudioRepository(get().storageMode);
+    const stateBefore = get();
+    const repo = getStudioRepository(stateBefore.storageMode);
+    const previousDeposit = editingId
+      ? stateBefore.appointments.find((a) => a.id === editingId)?.deposit ?? 0
+      : 0;
+    const nextDeposit = input.deposit ?? 0;
+
     try {
       if (editingId) {
         const updated = await repo.updateAppointment(editingId, input);
@@ -493,14 +499,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ),
           appointmentModal: { open: false, editingId: null },
         }));
-        toast.success('Turno actualizado');
+        toast.success(
+          nextDeposit > 0 && nextDeposit !== previousDeposit
+            ? `Turno actualizado y seña de ${formatARS(nextDeposit)} registrada en Caja`
+            : 'Turno actualizado'
+        );
       } else {
         const created = await repo.createAppointment(input);
         set((state) => ({
           appointments: [...state.appointments, created],
           appointmentModal: { open: false, editingId: null },
         }));
-        toast.success('Nuevo turno agendado');
+        toast.success(
+          nextDeposit > 0
+            ? `Turno agendado y seña de ${formatARS(nextDeposit)} registrada en Caja`
+            : 'Nuevo turno agendado'
+        );
+      }
+
+      if (
+        canViewFinances(get().currentUser) &&
+        (nextDeposit > 0 || previousDeposit > 0)
+      ) {
+        void get().refreshSnapshot({ silent: true });
       }
       return true;
     } catch (error) {
@@ -538,13 +559,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const repo = getStudioRepository(get().storageMode);
     try {
       const result = await repo.checkoutAppointment(id, input);
+      const depositPaid = result.appointment.deposit ?? 0;
       set((state) => ({
         appointments: state.appointments.map((apt) =>
           apt.id === id ? result.appointment : apt
         ),
-        transactions: canViewFinances(state.currentUser)
-          ? [result.transaction, ...state.transactions]
-          : state.transactions,
+        transactions:
+          canViewFinances(state.currentUser) && result.transaction
+            ? [result.transaction, ...state.transactions]
+            : state.transactions,
         clients: result.client
           ? state.clients.map((cli) =>
               cli.id === result.client!.id ? result.client! : cli
@@ -552,7 +575,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           : state.clients,
         checkoutModal: { open: false, appointmentId: null },
       }));
-      toast.success(`Cobro de ${formatARS(input.amount)} registrado en Caja`);
+      if (input.amount === 0 && depositPaid > 0) {
+        toast.success('Turno completado (ya estaba abonado con seña)');
+      } else if (depositPaid > 0) {
+        toast.success(
+          `Saldo de ${formatARS(input.amount)} registrado en Caja`
+        );
+      } else {
+        toast.success(`Cobro de ${formatARS(input.amount)} registrado en Caja`);
+      }
       return true;
     } catch (error) {
       toast.error(

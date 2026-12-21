@@ -6,7 +6,8 @@ export type AppointmentStatus =
   | 'Confirmado'
   | 'En Atención'
   | 'Completado'
-  | 'Cancelado';
+  | 'Cancelado'
+  | 'No asistió';
 
 export type AppointmentSource = 'salon' | 'web';
 
@@ -66,6 +67,8 @@ export interface Appointment {
   clientId: string;
   serviceId: string;
   price: number;
+  deposit?: number;
+  depositMethod?: PaymentMethod | null;
   duration: number;
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
@@ -126,7 +129,7 @@ export interface CheckoutInput {
 
 export interface CheckoutResult {
   appointment: Appointment;
-  transaction: Transaction;
+  transaction: Transaction | null;
   client: Client | null;
 }
 

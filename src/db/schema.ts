@@ -80,6 +80,8 @@ export const appointments = pgTable(
       onDelete: 'set null',
     }),
     price: integer('price').notNull(),
+    deposit: integer('deposit').notNull().default(0),
+    depositMethod: text('deposit_method'),
     duration: integer('duration').notNull(),
     date: text('date').notNull(), // YYYY-MM-DD
     time: text('time').notNull(), // HH:mm
@@ -103,6 +105,15 @@ export const appointments = pgTable(
     check(
       'appointments_source_check',
       sql`${table.source} IN ('salon', 'web')`
+    ),
+    check(
+      'appointments_status_check',
+      sql`${table.status} IN ('Confirmado', 'En Atención', 'Completado', 'Cancelado', 'No asistió')`
+    ),
+    check('appointments_deposit_check', sql`${table.deposit} >= 0`),
+    check(
+      'appointments_deposit_method_check',
+      sql`${table.depositMethod} IS NULL OR ${table.depositMethod} IN ('Efectivo', 'Transferencia', 'Tarjeta / Mercado Pago')`
     ),
   ]
 );

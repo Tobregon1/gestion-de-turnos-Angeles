@@ -417,11 +417,17 @@ function createLocalStudioRepository(): StudioRepository {
         );
       }
 
+      const deposit = Math.max(0, input.deposit ?? 0);
+      const depositMethod =
+        deposit > 0 ? (input.depositMethod ?? 'Transferencia') : null;
+
       const created: Appointment = {
         id: generateId('apt'),
         clientId: input.clientId,
         serviceId: input.serviceId,
         price: input.price,
+        deposit,
+        depositMethod,
         duration: input.duration,
         date: input.date,
         time: input.time,
@@ -430,6 +436,22 @@ function createLocalStudioRepository(): StudioRepository {
         notes: input.notes ?? '',
       };
       data.appointments = [...data.appointments, created];
+
+      if (deposit > 0 && depositMethod) {
+        const client = data.clients.find((c) => c.id === input.clientId);
+        const depositTx: Transaction = {
+          id: generateId('tx'),
+          type: 'Ingreso',
+          concept: `Seña · ${service.name} — ${client?.name ?? 'Clienta'}`,
+          amount: deposit,
+          date: getTodayISO(),
+          method: depositMethod,
+          category: (service.category as TransactionCategory) ?? 'Manicura',
+          appointmentId: created.id,
+        };
+        data.transactions = [depositTx, ...data.transactions];
+      }
+
       writeLocalSnapshot(data);
       return created;
     },
@@ -454,11 +476,18 @@ function createLocalStudioRepository(): StudioRepository {
         throw new Error('No tenés permisos para editar turnos fuera de tu rubro');
       }
 
+      const deposit = Math.max(0, input.deposit ?? 0);
+      const depositMethod =
+        deposit > 0 ? (input.depositMethod ?? 'Transferencia') : null;
+
       const updated: Appointment = {
+        ...existing,
         id,
         clientId: input.clientId,
         serviceId: input.serviceId,
         price: input.price,
+        deposit,
+        depositMethod,
         duration: input.duration,
         date: input.date,
         time: input.time,
@@ -469,6 +498,40 @@ function createLocalStudioRepository(): StudioRepository {
       data.appointments = data.appointments.map((apt) =>
         apt.id === id ? updated : apt
       );
+
+      const existingDepositTx = data.transactions.find(
+        (tx) => tx.appointmentId === id && tx.concept.startsWith('Seña · ')
+      );
+      if (deposit > 0 && depositMethod) {
+        const client = data.clients.find((c) => c.id === input.clientId);
+        const concept = `Seña · ${nextService.name} — ${client?.name ?? 'Clienta'}`;
+        const category =
+          (nextService.category as TransactionCategory) ?? 'Manicura';
+        if (existingDepositTx) {
+          data.transactions = data.transactions.map((tx) =>
+            tx.id === existingDepositTx.id
+              ? { ...tx, concept, amount: deposit, method: depositMethod, category }
+              : tx
+          );
+        } else {
+          const newDepositTx: Transaction = {
+            id: generateId('tx'),
+            type: 'Ingreso',
+            concept,
+            amount: deposit,
+            date: getTodayISO(),
+            method: depositMethod,
+            category,
+            appointmentId: id,
+          };
+          data.transactions = [newDepositTx, ...data.transactions];
+        }
+      } else if (existingDepositTx) {
+        data.transactions = data.transactions.filter(
+          (tx) => tx.id !== existingDepositTx.id
+        );
+      }
+
       writeLocalSnapshot(data);
       return updated;
     },
@@ -507,22 +570,33 @@ function createLocalStudioRepository(): StudioRepository {
         throw new Error('No tenés permisos para cobrar turnos fuera de tu rubro');
       }
 
+      const depositPaid = Math.max(0, existing.deposit ?? 0);
+      const balancePaidNow = Math.max(0, input.amount);
+      const totalFinalPrice = depositPaid + balancePaidNow;
+
       const updatedApt: Appointment = {
         ...existing,
         status: 'Completado',
-        price: input.amount,
+        price: totalFinalPrice,
       };
 
-      const transaction: Transaction = {
-        id: generateId('tx'),
-        type: 'Ingreso',
-        concept: `${service?.name ?? 'Servicio'} — ${client?.name ?? 'Clienta'}`,
-        amount: input.amount,
-        date: getTodayISO(),
-        method: input.method,
-        category: (service?.category as TransactionCategory) ?? 'Manicura',
-        appointmentId: id,
-      };
+      const transaction: Transaction | null =
+        balancePaidNow > 0
+          ? {
+              id: generateId('tx'),
+              type: 'Ingreso',
+              concept:
+                depositPaid > 0
+                  ? `Saldo · ${service?.name ?? 'Servicio'} — ${client?.name ?? 'Clienta'}`
+                  : `${service?.name ?? 'Servicio'} — ${client?.name ?? 'Clienta'}`,
+              amount: balancePaidNow,
+              date: getTodayISO(),
+              method: input.method,
+              category:
+                (service?.category as TransactionCategory) ?? 'Manicura',
+              appointmentId: id,
+            }
+          : null;
 
       let updatedClient: Client | null = null;
       data.clients = data.clients.map((c) => {
@@ -530,7 +604,7 @@ function createLocalStudioRepository(): StudioRepository {
           updatedClient = {
             ...c,
             visits: (c.visits || 0) + 1,
-            totalSpent: (c.totalSpent || 0) + input.amount,
+            totalSpent: (c.totalSpent || 0) + totalFinalPrice,
           };
           return updatedClient;
         }
@@ -540,7 +614,9 @@ function createLocalStudioRepository(): StudioRepository {
       data.appointments = data.appointments.map((apt) =>
         apt.id === id ? updatedApt : apt
       );
-      data.transactions = [transaction, ...data.transactions];
+      if (transaction) {
+        data.transactions = [transaction, ...data.transactions];
+      }
       writeLocalSnapshot(data);
 
       return {

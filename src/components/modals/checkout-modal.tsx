@@ -10,6 +10,7 @@ import {
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
+import { formatARS } from '@/lib/formatters';
 import { checkoutInputSchema } from '@/lib/validators';
 import { useStudioStore } from '@/store/studio-store';
 import type { Appointment, PaymentMethod } from '@/types/studio';
@@ -46,10 +47,16 @@ function CheckoutModalForm({
   const client = clients.find((c) => c.id === appointment.clientId);
   const service = services.find((s) => s.id === appointment.serviceId);
 
-  const [amount, setAmount] = useState(String(appointment.price));
+  const depositPaid = Math.max(0, appointment.deposit ?? 0);
+  const initialRemaining = Math.max(0, appointment.price - depositPaid);
+
+  const [amount, setAmount] = useState(String(initialRemaining));
   const [method, setMethod] = useState<PaymentMethod>('Efectivo');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const numericAmount = Math.max(0, Number(amount) || 0);
+  const isAlreadyFullyPaid = depositPaid > 0 && numericAmount === 0;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -77,13 +84,38 @@ function CheckoutModalForm({
         </div>
       ) : null}
 
-      <div className="p-4 rounded-2xl bg-beige-50 border border-beige-100 space-y-1">
-        <p className="text-sm font-semibold text-ink-primary">
-          {client?.name ?? 'Clienta eliminada'}
-        </p>
-        <p className="text-xs text-ink-secondary">
-          {service?.name ?? 'Servicio'} ({appointment.professional})
-        </p>
+      <div className="p-4 rounded-2xl bg-beige-50 border border-beige-100 space-y-2">
+        <div>
+          <p className="text-sm font-semibold text-ink-primary">
+            {client?.name ?? 'Clienta eliminada'}
+          </p>
+          <p className="text-xs text-ink-secondary">
+            {service?.name ?? 'Servicio'} ({appointment.professional})
+          </p>
+        </div>
+
+        {depositPaid > 0 ? (
+          <div className="pt-2 border-t border-beige-200/70 space-y-1 text-xs">
+            <div className="flex items-center justify-between text-ink-secondary">
+              <span>Precio del servicio</span>
+              <span className="font-semibold text-ink-primary tabular-nums">
+                {formatARS(appointment.price)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-emerald-700">
+              <span>
+                Seña abonada ({appointment.depositMethod ?? 'registrada'})
+              </span>
+              <span className="font-semibold tabular-nums">
+                − {formatARS(depositPaid)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between pt-1 border-t border-beige-200/60 font-semibold text-ink-primary">
+              <span>Saldo restante</span>
+              <span className="tabular-nums">{formatARS(initialRemaining)}</span>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div>
@@ -91,7 +123,9 @@ function CheckoutModalForm({
           htmlFor="checkout-amount"
           className="block text-xs font-semibold text-ink-secondary uppercase tracking-wider mb-1.5"
         >
-          Monto a cobrar ($ ARS)
+          {depositPaid > 0
+            ? 'Saldo a cobrar ahora ($ ARS)'
+            : 'Monto a cobrar ($ ARS)'}
         </label>
         <input
           id="checkout-amount"
@@ -103,48 +137,63 @@ function CheckoutModalForm({
           onChange={(e) => setAmount(e.target.value)}
           className="w-full px-4 py-3 rounded-2xl bg-beige-50/70 border border-beige-200 text-lg font-semibold text-ink-primary focus:outline-none focus:border-blush-300 focus:bg-white transition-colors"
         />
+        {depositPaid > 0 ? (
+          <p className="text-[11px] text-ink-muted mt-1.5">
+            {isAlreadyFullyPaid
+              ? 'El turno ya fue abonado en su totalidad con la seña. Se marcará como Completado sin duplicar el ingreso en Caja.'
+              : `La seña de ${formatARS(depositPaid)} ya figura en Caja; solo se registrará este saldo restante.`}
+          </p>
+        ) : null}
       </div>
 
-      <div>
-        <span className="block text-xs font-semibold text-ink-secondary uppercase tracking-wider mb-2">
-          Método de Pago
-        </span>
-        <div className="grid grid-cols-1 gap-2">
-          {PAYMENT_OPTIONS.map(({ value, label, Icon }) => {
-            const active = method === value;
-            return (
-              <label
-                key={value}
-                className={`flex items-center gap-3 p-3 rounded-2xl border cursor-pointer transition-colors ${
-                  active
-                    ? 'border-blush-300 bg-blush-50/50'
-                    : 'border-beige-200 hover:border-blush-300'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="checkoutMethod"
-                  value={value}
-                  checked={active}
-                  onChange={() => setMethod(value)}
-                  className="accent-[#E598B2]"
-                />
-                <Icon className="w-4 h-4 text-ink-secondary" />
-                <span className="text-sm font-medium text-ink-primary">
-                  {label}
-                </span>
-              </label>
-            );
-          })}
+      {!isAlreadyFullyPaid ? (
+        <div>
+          <span className="block text-xs font-semibold text-ink-secondary uppercase tracking-wider mb-2">
+            Método de Pago
+          </span>
+          <div className="grid grid-cols-1 gap-2">
+            {PAYMENT_OPTIONS.map(({ value, label, Icon }) => {
+              const active = method === value;
+              return (
+                <label
+                  key={value}
+                  className={`flex items-center gap-3 p-3 rounded-2xl border cursor-pointer transition-colors ${
+                    active
+                      ? 'border-blush-300 bg-blush-50/50'
+                      : 'border-beige-200 hover:border-blush-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="checkoutMethod"
+                    value={value}
+                    checked={active}
+                    onChange={() => setMethod(value)}
+                    className="accent-[#E598B2]"
+                  />
+                  <Icon className="w-4 h-4 text-ink-secondary" />
+                  <span className="text-sm font-medium text-ink-primary">
+                    {label}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div className="pt-2 flex items-center justify-end gap-3">
         <Button variant="ghost" onClick={onClose} disabled={submitting}>
           Cancelar
         </Button>
         <Button type="submit" disabled={submitting} className="px-6">
-          {submitting ? 'Registrando...' : 'Confirmar Cobro'}
+          {submitting
+            ? 'Registrando...'
+            : isAlreadyFullyPaid
+              ? 'Marcar Completado'
+              : depositPaid > 0
+                ? 'Confirmar Saldo'
+                : 'Confirmar Cobro'}
         </Button>
       </div>
     </form>

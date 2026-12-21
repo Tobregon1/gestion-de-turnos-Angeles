@@ -1,11 +1,16 @@
 import type {
   Appointment,
+  AppointmentStatus,
   BlockedDate,
   BusySlot,
   DaySchedule,
   WeekdayKey,
   WeeklyScheduleConfig,
 } from '@/types/studio';
+
+export function isAppointmentActiveStatus(status: AppointmentStatus): boolean {
+  return status !== 'Cancelado' && status !== 'No asistió';
+}
 
 export type DayAvailabilityStatus =
   | 'available'
@@ -347,7 +352,7 @@ export function computeProfessionalDayAvailability(
   const normalizedProf = normalizeName(professional);
   const activeApts = dayAppointments.filter(
     (apt) =>
-      apt.status !== 'Cancelado' &&
+      isAppointmentActiveStatus(apt.status) &&
       normalizeName(apt.professional) === normalizedProf
   );
 
@@ -470,8 +475,8 @@ export function computeDayAvailability(
 ): DayAvailabilitySummary {
   const daySchedule = getDayScheduleForDate(dateISO, schedule);
   const isClosedDay = !daySchedule.enabled;
-  const activeDayAppointments = dayAppointments.filter(
-    (apt) => apt.status !== 'Cancelado'
+  const activeDayAppointments = dayAppointments.filter((apt) =>
+    isAppointmentActiveStatus(apt.status)
   );
 
   // Asegura que siempre exista al menos un profesional de referencia para el cálculo
@@ -625,7 +630,7 @@ export function findAppointmentConflicts(
 
   return appointments.filter((apt) => {
     if (excludeId && apt.id === excludeId) return false;
-    if (apt.status === 'Cancelado') return false;
+    if (!isAppointmentActiveStatus(apt.status)) return false;
     if (apt.date !== candidate.date) return false;
     if (normalizeName(apt.professional) !== normalizedProf) return false;
 

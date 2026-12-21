@@ -14,6 +14,7 @@ export const appointmentStatusSchema = z.enum([
   'En Atención',
   'Completado',
   'Cancelado',
+  'No asistió',
 ]);
 
 export const transactionTypeSchema = z.enum(['Ingreso', 'Egreso']);
@@ -106,19 +107,35 @@ export const clientInputSchema = z.object({
   notes: z.string().trim().max(600).optional().default(''),
 });
 
-export const appointmentInputSchema = z.object({
-  clientId: z.string().min(1, 'Seleccioná una clienta'),
-  serviceId: z.string().min(1, 'Seleccioná un servicio'),
-  price: z.coerce.number().int().min(0, 'El precio no puede ser negativo'),
-  duration: z.coerce.number().int().min(15, 'Duración mínima 15 min'),
-  date: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
-  time: z.string().regex(/^\d{2}:\d{2}$/, 'Horario inválido (HH:mm)'),
-  professional: z.string().trim().min(2, 'Seleccioná una profesional'),
-  status: appointmentStatusSchema.default('Confirmado'),
-  notes: z.string().trim().max(500).optional().default(''),
-});
+export const appointmentInputSchema = z
+  .object({
+    clientId: z.string().min(1, 'Seleccioná una clienta'),
+    serviceId: z.string().min(1, 'Seleccioná un servicio'),
+    price: z.coerce.number().int().min(0, 'El precio no puede ser negativo'),
+    deposit: z.coerce
+      .number()
+      .int()
+      .min(0, 'La seña no puede ser negativa')
+      .optional()
+      .default(0),
+    depositMethod: paymentMethodSchema.nullable().optional().default(null),
+    duration: z.coerce.number().int().min(15, 'Duración mínima 15 min'),
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
+    time: z.string().regex(/^\d{2}:\d{2}$/, 'Horario inválido (HH:mm)'),
+    professional: z.string().trim().min(2, 'Seleccioná una profesional'),
+    status: appointmentStatusSchema.default('Confirmado'),
+    notes: z.string().trim().max(500).optional().default(''),
+  })
+  .refine((data) => data.deposit <= data.price, {
+    message: 'La seña no puede superar el precio del turno',
+  })
+  .transform((data) => ({
+    ...data,
+    depositMethod:
+      data.deposit > 0 ? (data.depositMethod ?? 'Transferencia') : null,
+  }));
 
 export const appointmentStatusPatchSchema = z.object({
   status: appointmentStatusSchema,

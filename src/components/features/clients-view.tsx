@@ -1,8 +1,16 @@
 'use client';
 
-import { MessageCircle, Pencil, Search, Trash2, UserPlus } from 'lucide-react';
+import {
+  MessageCircle,
+  Pencil,
+  Search,
+  Trash2,
+  UserPlus,
+  UserX,
+} from 'lucide-react';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { isAppointmentActiveStatus } from '@/lib/availability';
 import {
   buildAppointmentWhatsAppUrl,
   buildWhatsAppReminderUrl,
@@ -32,15 +40,23 @@ export function ClientsView() {
     return map;
   }, [services]);
 
-  // Próximo turno activo de cada clienta para armar el recordatorio de WhatsApp con datos reales
-  const nextAppointmentByClient = useMemo(() => {
+  // Próximo turno activo y conteo de ausencias ("No asistió") por clienta
+  const { nextAppointmentByClient, noShowCountByClient } = useMemo(() => {
     const today = getTodayISO();
-    const map = new Map<string, Appointment>();
+    const nextMap = new Map<string, Appointment>();
+    const noShowMap = new Map<string, number>();
+
+    for (const apt of appointments) {
+      if (apt.clientId && apt.status === 'No asistió') {
+        noShowMap.set(apt.clientId, (noShowMap.get(apt.clientId) ?? 0) + 1);
+      }
+    }
+
     const upcoming = appointments
       .filter(
         (apt) =>
           apt.date >= today &&
-          apt.status !== 'Cancelado' &&
+          isAppointmentActiveStatus(apt.status) &&
           apt.status !== 'Completado'
       )
       .toSorted((a, b) =>
@@ -48,11 +64,11 @@ export function ClientsView() {
       );
 
     for (const apt of upcoming) {
-      if (apt.clientId && !map.has(apt.clientId)) {
-        map.set(apt.clientId, apt);
+      if (apt.clientId && !nextMap.has(apt.clientId)) {
+        nextMap.set(apt.clientId, apt);
       }
     }
-    return map;
+    return { nextAppointmentByClient: nextMap, noShowCountByClient: noShowMap };
   }, [appointments]);
 
   const [query, setQuery] = useState('');
@@ -115,6 +131,7 @@ export function ClientsView() {
         ) : (
           filtered.map((cli) => {
             const nextApt = nextAppointmentByClient.get(cli.id);
+            const noShowCount = noShowCountByClient.get(cli.id) ?? 0;
             const nextService = nextApt
               ? serviceMap.get(nextApt.serviceId)
               : undefined;
@@ -127,6 +144,8 @@ export function ClientsView() {
                   date: nextApt.date,
                   time: nextApt.time,
                   bookingCode: nextApt.bookingCode,
+                  price: nextApt.price,
+                  deposit: nextApt.deposit,
                 })
               : buildWhatsAppReminderUrl(cli.name, cli.phone);
             const waTitle = nextApt
@@ -202,13 +221,27 @@ export function ClientsView() {
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between pt-1 text-xs">
-                  <span className="text-ink-secondary">
-                    Visitas:{' '}
-                    <strong className="text-ink-primary tabular-nums">
-                      {cli.visits || 0}
-                    </strong>
-                  </span>
+                <div className="flex items-center justify-between flex-wrap gap-2 pt-1 text-xs">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span className="text-ink-secondary">
+                      Visitas:{' '}
+                      <strong className="text-ink-primary tabular-nums">
+                        {cli.visits || 0}
+                      </strong>
+                    </span>
+                    {noShowCount > 0 ? (
+                      <span
+                        title="Turnos marcados como No asistió"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200/80 tabular-nums"
+                      >
+                        <UserX className="w-3 h-3" />
+                        <span>
+                          {noShowCount}{' '}
+                          {noShowCount === 1 ? 'ausencia' : 'ausencias'}
+                        </span>
+                      </span>
+                    ) : null}
+                  </div>
                   <span className="text-ink-secondary">
                     Total gastado:{' '}
                     <strong className="text-ink-primary tabular-nums">

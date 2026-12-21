@@ -19,10 +19,12 @@ import {
 } from '@/components/features/weekly-income-chart';
 import {
   CategoryBadge,
+  DepositBadge,
   StatusBadge,
   WebBookingBadge,
 } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
+import { isAppointmentActiveStatus } from '@/lib/availability';
 import {
   buildAppointmentReminderMessage,
   buildAppointmentWhatsAppUrl,
@@ -311,6 +313,11 @@ export function DashboardView() {
                               service?.category ?? singleRubro ?? 'Manicura'
                             }
                           />
+                          <DepositBadge
+                            deposit={apt.deposit}
+                            price={apt.price}
+                            status={apt.status}
+                          />
                           {apt.source === 'web' ? (
                             <WebBookingBadge bookingCode={apt.bookingCode} />
                           ) : null}
@@ -326,8 +333,8 @@ export function DashboardView() {
 
                     <div className="flex items-center justify-between sm:justify-end gap-2.5">
                       <StatusBadge status={apt.status} />
-                      {apt.status !== 'Completado' &&
-                      apt.status !== 'Cancelado' &&
+                      {isAppointmentActiveStatus(apt.status) &&
+                      apt.status !== 'Completado' &&
                       client?.phone ? (
                         <a
                           href={buildAppointmentWhatsAppUrl({
@@ -338,6 +345,8 @@ export function DashboardView() {
                             date: apt.date,
                             time: apt.time,
                             bookingCode: apt.bookingCode,
+                            price: apt.price,
+                            deposit: apt.deposit,
                           })}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -348,6 +357,8 @@ export function DashboardView() {
                             date: apt.date,
                             time: apt.time,
                             bookingCode: apt.bookingCode,
+                            price: apt.price,
+                            deposit: apt.deposit,
                           })}`}
                           aria-label={`Enviar recordatorio por WhatsApp a ${client.name}`}
                           className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 transition-colors"
@@ -355,15 +366,17 @@ export function DashboardView() {
                           <MessageCircle className="w-4 h-4" />
                         </a>
                       ) : null}
-                      {apt.status !== 'Completado' &&
-                      apt.status !== 'Cancelado' ? (
+                      {isAppointmentActiveStatus(apt.status) &&
+                      apt.status !== 'Completado' ? (
                         <Button
                           size="sm"
                           onClick={() => openCheckoutModal(apt.id)}
                           className="shadow-xs"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>Cobrar</span>
+                          <span>
+                            {(apt.deposit ?? 0) > 0 ? 'Saldo' : 'Cobrar'}
+                          </span>
                         </Button>
                       ) : (
                         <span className="text-xs font-semibold text-ink-secondary tabular-nums">

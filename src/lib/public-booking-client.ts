@@ -1,6 +1,7 @@
 import {
   generateBookingCode,
   intervalsOverlap,
+  isAppointmentActiveStatus,
   normalizeWeeklySchedule,
   phonesMatch,
   timeToMinutes,
@@ -175,7 +176,9 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
       const staff = readLocalStaff();
       const today = getTodayISO();
       const busySlots = data.appointments
-        .filter((apt) => apt.status !== 'Cancelado' && apt.date >= today)
+        .filter(
+          (apt) => isAppointmentActiveStatus(apt.status) && apt.date >= today
+        )
         .map((apt) => ({
           date: apt.date,
           time: apt.time,
@@ -278,7 +281,7 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
         const candStart = timeToMinutes(item.time);
         const candEnd = candStart + Math.max(15, item.service.duration);
         const hasConflict = data.appointments.some((apt) => {
-          if (apt.status === 'Cancelado') return false;
+          if (!isAppointmentActiveStatus(apt.status)) return false;
           if (apt.date !== input.date) return false;
           if (
             apt.professional.trim().toLowerCase() !==
@@ -427,6 +430,11 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
       }
       if (apt.status === 'Cancelado') {
         throw new Error('Este turno ya se encuentra cancelado.');
+      }
+      if (apt.status === 'No asistió') {
+        throw new Error(
+          'Este turno fue marcado como No asistió y no se puede cancelar.'
+        );
       }
 
       const updatedApt: Appointment = { ...apt, status: 'Cancelado' };

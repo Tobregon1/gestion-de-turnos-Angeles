@@ -121,6 +121,8 @@ function mapAppointment(row: typeof appointments.$inferSelect): Appointment {
     clientId: row.clientId ?? '',
     serviceId: row.serviceId ?? '',
     price: row.price,
+    deposit: row.deposit ?? 0,
+    depositMethod: (row.depositMethod as PaymentMethod | null) ?? null,
     duration: row.duration,
     date: row.date,
     time: row.time,
@@ -550,23 +552,62 @@ export async function createAppointmentRecord(
   input: AppointmentFormInput
 ): Promise<Appointment> {
   const db = getDb();
-  const [inserted] = await db
-    .insert(appointments)
-    .values({
-      id: generateId('apt'),
-      clientId: input.clientId || null,
-      serviceId: input.serviceId || null,
-      price: input.price,
-      duration: input.duration,
-      date: input.date,
-      time: input.time,
-      professional: input.professional,
-      status: input.status,
-      notes: input.notes ?? '',
-    })
-    .returning();
+  const deposit = Math.max(0, input.deposit ?? 0);
+  const depositMethod: PaymentMethod | null =
+    deposit > 0 ? (input.depositMethod ?? 'Transferencia') : null;
 
-  return mapAppointment(inserted);
+  return db.transaction(async (tx) => {
+    const [inserted] = await tx
+      .insert(appointments)
+      .values({
+        id: generateId('apt'),
+        clientId: input.clientId || null,
+        serviceId: input.serviceId || null,
+        price: input.price,
+        deposit,
+        depositMethod,
+        duration: input.duration,
+        date: input.date,
+        time: input.time,
+        professional: input.professional,
+        status: input.status,
+        notes: input.notes ?? '',
+      })
+      .returning();
+
+    if (deposit > 0 && depositMethod) {
+      const clientRows = inserted.clientId
+        ? await tx
+            .select()
+            .from(clients)
+            .where(eq(clients.id, inserted.clientId))
+        : [];
+      const serviceRows = inserted.serviceId
+        ? await tx
+            .select()
+            .from(services)
+            .where(eq(services.id, inserted.serviceId))
+        : [];
+
+      const serviceName = serviceRows[0]?.name ?? 'Servicio';
+      const clientName = clientRows[0]?.name ?? 'Clienta';
+      const category =
+        (serviceRows[0]?.category as TransactionCategory) ?? 'Manicura';
+
+      await tx.insert(transactions).values({
+        id: generateId('tx'),
+        type: 'Ingreso',
+        concept: `Seña · ${serviceName} — ${clientName}`,
+        amount: deposit,
+        date: getTodayISO(),
+        method: depositMethod,
+        category,
+        appointmentId: inserted.id,
+      });
+    }
+
+    return mapAppointment(inserted);
+  });
 }
 
 export async function updateAppointmentRecord(
@@ -574,23 +615,92 @@ export async function updateAppointmentRecord(
   input: AppointmentFormInput
 ): Promise<Appointment | null> {
   const db = getDb();
-  const [updated] = await db
-    .update(appointments)
-    .set({
-      clientId: input.clientId || null,
-      serviceId: input.serviceId || null,
-      price: input.price,
-      duration: input.duration,
-      date: input.date,
-      time: input.time,
-      professional: input.professional,
-      status: input.status,
-      notes: input.notes ?? '',
-    })
-    .where(eq(appointments.id, id))
-    .returning();
+  const deposit = Math.max(0, input.deposit ?? 0);
+  const depositMethod: PaymentMethod | null =
+    deposit > 0 ? (input.depositMethod ?? 'Transferencia') : null;
 
-  return updated ? mapAppointment(updated) : null;
+  return db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(appointments)
+      .set({
+        clientId: input.clientId || null,
+        serviceId: input.serviceId || null,
+        price: input.price,
+        deposit,
+        depositMethod,
+        duration: input.duration,
+        date: input.date,
+        time: input.time,
+        professional: input.professional,
+        status: input.status,
+        notes: input.notes ?? '',
+      })
+      .where(eq(appointments.id, id))
+      .returning();
+
+    if (!updated) return null;
+
+    const existingDepositTxs = await tx
+      .select()
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.appointmentId, id),
+          like(transactions.concept, 'Seña · %')
+        )
+      );
+    const existingDepositTx = existingDepositTxs[0] ?? null;
+
+    if (deposit > 0 && depositMethod) {
+      const clientRows = updated.clientId
+        ? await tx
+            .select()
+            .from(clients)
+            .where(eq(clients.id, updated.clientId))
+        : [];
+      const serviceRows = updated.serviceId
+        ? await tx
+            .select()
+            .from(services)
+            .where(eq(services.id, updated.serviceId))
+        : [];
+
+      const serviceName = serviceRows[0]?.name ?? 'Servicio';
+      const clientName = clientRows[0]?.name ?? 'Clienta';
+      const category =
+        (serviceRows[0]?.category as TransactionCategory) ?? 'Manicura';
+      const concept = `Seña · ${serviceName} — ${clientName}`;
+
+      if (existingDepositTx) {
+        await tx
+          .update(transactions)
+          .set({
+            concept,
+            amount: deposit,
+            method: depositMethod,
+            category,
+          })
+          .where(eq(transactions.id, existingDepositTx.id));
+      } else {
+        await tx.insert(transactions).values({
+          id: generateId('tx'),
+          type: 'Ingreso',
+          concept,
+          amount: deposit,
+          date: getTodayISO(),
+          method: depositMethod,
+          category,
+          appointmentId: id,
+        });
+      }
+    } else if (existingDepositTx) {
+      await tx
+        .delete(transactions)
+        .where(eq(transactions.id, existingDepositTx.id));
+    }
+
+    return mapAppointment(updated);
+  });
 }
 
 export async function patchAppointmentStatusRecord(
@@ -639,12 +749,15 @@ export async function checkoutAppointmentRecord(
 
     const clientRow = clientRows[0] ?? null;
     const serviceRow = serviceRows[0] ?? null;
+    const depositPaid = Math.max(0, aptRow.deposit ?? 0);
+    const balancePaidNow = Math.max(0, input.amount);
+    const totalFinalPrice = depositPaid + balancePaidNow;
 
     const [updatedApt] = await tx
       .update(appointments)
       .set({
         status: 'Completado',
-        price: input.amount,
+        price: totalFinalPrice,
       })
       .where(eq(appointments.id, id))
       .returning();
@@ -654,19 +767,27 @@ export async function checkoutAppointmentRecord(
     const category =
       (serviceRow?.category as TransactionCategory) ?? 'Manicura';
 
-    const [insertedTx] = await tx
-      .insert(transactions)
-      .values({
-        id: generateId('tx'),
-        type: 'Ingreso',
-        concept: `${serviceName} — ${clientName}`,
-        amount: input.amount,
-        date: getTodayISO(),
-        method: input.method,
-        category,
-        appointmentId: id,
-      })
-      .returning();
+    let createdTx: Transaction | null = null;
+    if (balancePaidNow > 0) {
+      const concept =
+        depositPaid > 0
+          ? `Saldo · ${serviceName} — ${clientName}`
+          : `${serviceName} — ${clientName}`;
+      const [insertedTx] = await tx
+        .insert(transactions)
+        .values({
+          id: generateId('tx'),
+          type: 'Ingreso',
+          concept,
+          amount: balancePaidNow,
+          date: getTodayISO(),
+          method: input.method,
+          category,
+          appointmentId: id,
+        })
+        .returning();
+      createdTx = mapTransaction(insertedTx);
+    }
 
     let updatedClient: Client | null = null;
     if (aptRow.clientId) {
@@ -674,7 +795,7 @@ export async function checkoutAppointmentRecord(
         .update(clients)
         .set({
           visits: sql`${clients.visits} + 1`,
-          totalSpent: sql`${clients.totalSpent} + ${input.amount}`,
+          totalSpent: sql`${clients.totalSpent} + ${totalFinalPrice}`,
         })
         .where(eq(clients.id, aptRow.clientId))
         .returning();
@@ -686,7 +807,7 @@ export async function checkoutAppointmentRecord(
 
     return {
       appointment: mapAppointment(updatedApt),
-      transaction: mapTransaction(insertedTx),
+      transaction: createdTx,
       client: updatedClient,
     };
   });
@@ -876,7 +997,8 @@ export async function fetchPublicBookingCatalog(): Promise<PublicBookingCatalog>
         .where(
           and(
             gte(appointments.date, today),
-            ne(appointments.status, 'Cancelado')
+            ne(appointments.status, 'Cancelado'),
+            ne(appointments.status, 'No asistió')
           )
         ),
       db
@@ -938,7 +1060,8 @@ export async function createPublicBookingBatchRecord(
       .where(
         and(
           eq(appointments.date, input.date),
-          ne(appointments.status, 'Cancelado')
+          ne(appointments.status, 'Cancelado'),
+          ne(appointments.status, 'No asistió')
         )
       );
     const [scheduleRow] = await tx
@@ -1265,6 +1388,13 @@ export async function cancelPublicBookingRecord(
 
     if (aptRow.status === 'Cancelado') {
       throw new DomainError('Este turno ya se encuentra cancelado.', 400);
+    }
+
+    if (aptRow.status === 'No asistió') {
+      throw new DomainError(
+        'Este turno fue marcado como No asistió y no se puede cancelar.',
+        400
+      );
     }
 
     const [updated] = await tx

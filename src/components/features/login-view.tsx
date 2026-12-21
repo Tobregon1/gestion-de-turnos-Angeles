@@ -5,6 +5,7 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  MapPin,
   Sparkles,
   User as UserIcon,
 } from 'lucide-react';
@@ -81,6 +82,10 @@ export function LoginView() {
             </h1>
             <p className="text-xs uppercase tracking-widest text-ink-secondary mt-2">
               {BRAND.subtitle}
+            </p>
+            <p className="inline-flex items-center justify-center gap-1 text-[11px] text-ink-muted mt-2">
+              <MapPin className="w-3 h-3 text-blush-400 shrink-0" />
+              <span>{BRAND.address}</span>
             </p>
           </div>
 

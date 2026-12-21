@@ -21,6 +21,7 @@ import { AvailabilityCalendar } from '@/components/features/availability-calenda
 import { ScheduleSettingsModal } from '@/components/modals/schedule-modal';
 import {
   CategoryBadge,
+  DepositBadge,
   StatusBadge,
   WebBookingBadge,
 } from '@/components/ui/badges';
@@ -28,6 +29,7 @@ import { Button } from '@/components/ui/button';
 import {
   computeDayAvailability,
   formatDurationCompact,
+  isAppointmentActiveStatus,
 } from '@/lib/availability';
 import { cn } from '@/lib/cn';
 import {
@@ -313,6 +315,7 @@ export function AgendaView() {
             <option value="En Atención">En Atención</option>
             <option value="Completado">Completado</option>
             <option value="Cancelado">Cancelado</option>
+            <option value="No asistió">No asistió</option>
           </select>
 
           <Button
@@ -686,6 +689,11 @@ export function AgendaView() {
                             }
                           />
                           <StatusBadge status={apt.status} />
+                          <DepositBadge
+                            deposit={apt.deposit}
+                            price={apt.price}
+                            status={apt.status}
+                          />
                           {apt.source === 'web' ? (
                             <WebBookingBadge bookingCode={apt.bookingCode} />
                           ) : null}
@@ -712,8 +720,8 @@ export function AgendaView() {
                     </div>
 
                     <div className="flex items-center flex-wrap gap-2 md:justify-end border-t md:border-t-0 pt-3 md:pt-0 border-beige-100">
-                      {apt.status !== 'Completado' &&
-                      apt.status !== 'Cancelado' &&
+                      {isAppointmentActiveStatus(apt.status) &&
+                      apt.status !== 'Completado' &&
                       client?.phone ? (
                         <a
                           href={buildAppointmentWhatsAppUrl({
@@ -724,6 +732,8 @@ export function AgendaView() {
                             date: apt.date,
                             time: apt.time,
                             bookingCode: apt.bookingCode,
+                            price: apt.price,
+                            deposit: apt.deposit,
                           })}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -734,6 +744,8 @@ export function AgendaView() {
                             date: apt.date,
                             time: apt.time,
                             bookingCode: apt.bookingCode,
+                            price: apt.price,
+                            deposit: apt.deposit,
                           })}`}
                           aria-label={`Enviar recordatorio por WhatsApp a ${client.name}`}
                           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 text-xs font-semibold transition-colors"
@@ -743,15 +755,19 @@ export function AgendaView() {
                         </a>
                       ) : null}
 
-                      {apt.status !== 'Completado' &&
-                      apt.status !== 'Cancelado' ? (
+                      {isAppointmentActiveStatus(apt.status) &&
+                      apt.status !== 'Completado' ? (
                         <Button
                           size="sm"
                           onClick={() => openCheckoutModal(apt.id)}
                           className="shadow-xs"
                         >
                           <CheckCircle className="w-3.5 h-3.5" />
-                          <span>Completar y Cobrar</span>
+                          <span>
+                            {(apt.deposit ?? 0) > 0
+                              ? 'Cobrar saldo'
+                              : 'Completar y Cobrar'}
+                          </span>
                         </Button>
                       ) : null}
 
@@ -770,6 +786,7 @@ export function AgendaView() {
                         <option value="En Atención">En Atención</option>
                         <option value="Completado">Completado</option>
                         <option value="Cancelado">Cancelado</option>
+                        <option value="No asistió">No asistió</option>
                       </select>
 
                       <Button
