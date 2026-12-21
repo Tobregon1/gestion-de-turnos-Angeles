@@ -1,22 +1,27 @@
 'use client';
 
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Check, UserPlus, Users } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
-import { findAppointmentConflicts } from '@/lib/availability';
+import {
+  findAppointmentConflicts,
+  validateSlotAgainstSchedule,
+} from '@/lib/availability';
 import { formatARS, getTodayISO } from '@/lib/formatters';
 import {
   canAccessService,
   getRoleRubros,
   getStaffOptionsForRubro,
 } from '@/lib/permissions';
-import { appointmentInputSchema } from '@/lib/validators';
+import { appointmentInputSchema, clientInputSchema } from '@/lib/validators';
 import { useStudioStore } from '@/store/studio-store';
 import type { Appointment, AppointmentStatus } from '@/types/studio';
 
 const INPUT_CLASS =
   'w-full px-4 py-2.5 rounded-2xl bg-beige-50/70 border border-beige-200 text-sm text-ink-primary focus:outline-none focus:border-blush-300 focus:bg-white transition-colors';
+const INLINE_INPUT_CLASS =
+  'w-full px-3.5 py-2 rounded-xl bg-white border border-beige-200 text-xs text-ink-primary focus:outline-none focus:border-blush-300 transition-colors';
 const LABEL_CLASS =
   'block text-xs font-semibold text-ink-secondary uppercase tracking-wider mb-1.5';
 
@@ -38,8 +43,11 @@ function AppointmentModalForm({
   const allServices = useStudioStore((s) => s.services);
   const appointments = useStudioStore((s) => s.appointments);
   const staff = useStudioStore((s) => s.staff);
+  const schedule = useStudioStore((s) => s.schedule);
+  const blockedDates = useStudioStore((s) => s.blockedDates);
   const professionalsFallback = useStudioStore((s) => s.professionals);
   const saveAppointment = useStudioStore((s) => s.saveAppointment);
+  const createClientInline = useStudioStore((s) => s.createClientInline);
 
   const allowedServices = useMemo(
     () => allServices.filter((s) => canAccessService(currentUser, s)),
@@ -85,6 +93,16 @@ function AppointmentModalForm({
   const [clientId, setClientId] = useState(
     editing?.clientId || clients[0]?.id || ''
   );
+  // Si todavía no hay clientas cargadas, abre directo el alta rápida de clienta
+  const [creatingClient, setCreatingClient] = useState(
+    !editing && clients.length === 0
+  );
+  const [newClientName, setNewClientName] = useState('');
+  const [newClientPhone, setNewClientPhone] = useState('');
+  const [newClientInstagram, setNewClientInstagram] = useState('');
+  const [newClientNotes, setNewClientNotes] = useState('');
+  const [savingClientInline, setSavingClientInline] = useState(false);
+
   const [serviceId, setServiceId] = useState(
     editing?.serviceId || initialService?.id || ''
   );
@@ -140,6 +158,19 @@ function AppointmentModalForm({
     );
   }, [appointments, date, time, duration, professional, status, editing?.id]);
 
+  const scheduleWarning = useMemo(() => {
+    if (!date || !time || !professional || status === 'Cancelado') return null;
+    const check = validateSlotAgainstSchedule({
+      dateISO: date,
+      time,
+      duration: Number(duration) || 60,
+      professional,
+      schedule,
+      blockedDates,
+    });
+    return check.ok ? null : check.reason;
+  }, [date, time, duration, professional, status, schedule, blockedDates]);
+
   const handleServiceChange = (nextServiceId: string) => {
     setServiceId(nextServiceId);
     const found = allowedServices.find((s) => s.id === nextServiceId);
@@ -155,12 +186,104 @@ function AppointmentModalForm({
     }
   };
 
+  const handleQuickCreateClient = async () => {
+    setFormError(null);
+    const parsedClient = clientInputSchema.safeParse({
+      name: newClientName,
+      phone: newClientPhone,
+      instagram: newClientInstagram,
+      notes: newClientNotes,
+    });
+
+    if (!parsedClient.success) {
+      setFormError(
+        parsedClient.error.issues[0]?.message ??
+          'Revisá los datos de la nueva clienta'
+      );
+      return;
+    }
+
+    setSavingClientInline(true);
+    try {
+      const created = await createClientInline(parsedClient.data);
+      if (created) {
+        setClientId(created.id);
+        setCreatingClient(false);
+        setNewClientName('');
+        setNewClientPhone('');
+        setNewClientInstagram('');
+        setNewClientNotes('');
+      }
+    } finally {
+      setSavingClientInline(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
 
+    let resolvedClientId = clientId;
+
+    // Si está cargando una nueva clienta, la valida y la crea automáticamente antes de guardar el turno
+    if (creatingClient) {
+      const parsedClient = clientInputSchema.safeParse({
+        name: newClientName,
+        phone: newClientPhone,
+        instagram: newClientInstagram,
+        notes: newClientNotes,
+      });
+
+      if (!parsedClient.success) {
+        setFormError(
+          parsedClient.error.issues[0]?.message ??
+            'Completá el nombre y teléfono de la nueva clienta'
+        );
+        return;
+      }
+
+      // Valida el resto de los campos del turno antes de crear la clienta para evitar crear clientas huérfanas si falta un dato del turno
+      const precheckApt = appointmentInputSchema.safeParse({
+        clientId: 'pending_new_client',
+        serviceId,
+        price,
+        duration,
+        date,
+        time,
+        professional,
+        status,
+        notes,
+      });
+
+      if (!precheckApt.success) {
+        setFormError(
+          precheckApt.error.issues[0]?.message ?? 'Revisá los campos del turno'
+        );
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        const createdClient = await createClientInline(parsedClient.data);
+        if (!createdClient) {
+          return;
+        }
+        resolvedClientId = createdClient.id;
+        setClientId(createdClient.id);
+        setCreatingClient(false);
+
+        await saveAppointment(
+          { ...precheckApt.data, clientId: resolvedClientId },
+          editing?.id ?? null
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const parsed = appointmentInputSchema.safeParse({
-      clientId,
+      clientId: resolvedClientId,
       serviceId,
       price,
       duration,
@@ -184,15 +307,14 @@ function AppointmentModalForm({
     }
   };
 
-  const noClientsOrServices =
-    clients.length === 0 || allowedServices.length === 0;
+  const noServices = allowedServices.length === 0;
 
   return (
     <form onSubmit={handleSubmit} className="p-6 space-y-4">
-      {noClientsOrServices ? (
+      {noServices ? (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-          Para agendar un turno necesitás tener al menos una clienta y un
-          servicio habilitado en tu rubro.
+          Para agendar un turno necesitás tener al menos un servicio cargado en
+          tu rubro (desde <strong>Servicios y Precios</strong>).
         </div>
       ) : null}
 
@@ -218,23 +340,171 @@ function AppointmentModalForm({
         </div>
       ) : null}
 
+      {scheduleWarning ? (
+        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold">Aviso de horario / día bloqueado</p>
+            <p className="text-slate-600 mt-0.5">
+              {scheduleWarning} Igual podés guardarlo como excepción interna.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Selección o alta rápida de Clienta */}
       <div>
-        <label htmlFor="apt-client" className={LABEL_CLASS}>
-          Clienta *
-        </label>
-        <select
-          id="apt-client"
-          required
-          value={clientId}
-          onChange={(e) => setClientId(e.target.value)}
-          className={INPUT_CLASS}
-        >
-          {clients.map((cli) => (
-            <option key={cli.id} value={cli.id}>
-              {cli.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <label
+            htmlFor={creatingClient ? 'apt-new-client-name' : 'apt-client'}
+            className="text-xs font-semibold text-ink-secondary uppercase tracking-wider"
+          >
+            Clienta *
+          </label>
+          {creatingClient ? (
+            clients.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingClient(false);
+                  setFormError(null);
+                  if (!clientId && clients[0]) setClientId(clients[0].id);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-ink-secondary hover:text-ink-primary transition-colors"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Elegir de la lista</span>
+              </button>
+            ) : null
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setCreatingClient(true);
+                setFormError(null);
+              }}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-blush-400 hover:underline"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Nueva clienta</span>
+            </button>
+          )}
+        </div>
+
+        {creatingClient ? (
+          <div className="p-4 rounded-2xl bg-blush-50/40 border border-blush-200/80 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-blush-400">
+                Registrar nueva clienta
+              </p>
+              <button
+                type="button"
+                disabled={savingClientInline || submitting}
+                onClick={() => void handleQuickCreateClient()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-blush-200 text-[11px] font-semibold text-blush-400 hover:bg-blush-50 transition-colors disabled:opacity-50"
+              >
+                <Check className="w-3 h-3" />
+                <span>
+                  {savingClientInline ? 'Guardando...' : 'Guardar ahora'}
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="apt-new-client-name"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Nombre y apellido *
+                </label>
+                <input
+                  id="apt-new-client-name"
+                  type="text"
+                  required={creatingClient}
+                  value={newClientName}
+                  onChange={(e) => setNewClientName(e.target.value)}
+                  placeholder="Ej: Martina Gómez"
+                  className={INLINE_INPUT_CLASS}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="apt-new-client-phone"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  WhatsApp / Teléfono *
+                </label>
+                <input
+                  id="apt-new-client-phone"
+                  type="tel"
+                  required={creatingClient}
+                  value={newClientPhone}
+                  onChange={(e) => setNewClientPhone(e.target.value)}
+                  placeholder="Ej: 11 5482-9101"
+                  className={INLINE_INPUT_CLASS}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="apt-new-client-ig"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Instagram (opcional)
+                </label>
+                <input
+                  id="apt-new-client-ig"
+                  type="text"
+                  value={newClientInstagram}
+                  onChange={(e) => setNewClientInstagram(e.target.value)}
+                  placeholder="@usuario"
+                  className={INLINE_INPUT_CLASS}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="apt-new-client-notes"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Notas técnicas (opcional)
+                </label>
+                <input
+                  id="apt-new-client-notes"
+                  type="text"
+                  value={newClientNotes}
+                  onChange={(e) => setNewClientNotes(e.target.value)}
+                  placeholder="Alergias, tono, preferencias..."
+                  className={INLINE_INPUT_CLASS}
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] text-ink-muted">
+              Se agregará automáticamente a tu lista de Clientas al guardar el
+              turno.
+            </p>
+          </div>
+        ) : (
+          <select
+            id="apt-client"
+            required
+            value={clientId}
+            onChange={(e) => setClientId(e.target.value)}
+            className={INPUT_CLASS}
+          >
+            {clients.map((cli) => (
+              <option key={cli.id} value={cli.id}>
+                {cli.name}
+                {cli.phone ? ` — ${cli.phone}` : ''}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       <div>
@@ -375,10 +645,14 @@ function AppointmentModalForm({
         </Button>
         <Button
           type="submit"
-          disabled={submitting || noClientsOrServices}
+          disabled={submitting || savingClientInline || noServices}
           className="px-6"
         >
-          {submitting ? 'Guardando...' : 'Guardar Turno'}
+          {submitting
+            ? 'Guardando...'
+            : creatingClient
+              ? 'Guardar Clienta y Turno'
+              : 'Guardar Turno'}
         </Button>
       </div>
     </form>

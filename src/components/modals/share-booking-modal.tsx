@@ -12,9 +12,9 @@ import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
-import { normalizePhoneDigits } from '@/lib/availability';
 import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/cn';
+import { formatWhatsAppPhoneAR } from '@/lib/formatters';
 import { getAllowedRubros } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type { PublicBookingMode } from '@/types/studio';
@@ -62,7 +62,7 @@ function ShareBookingModalBody({ onClose }: { onClose: () => void }) {
     : `¡Hola! Te compartimos el enlace de ${BRAND.name} para que elijas día y horario para tu próximo turno${rubroText} ✨\n${fullUrl}`;
 
   const targetPhone = selectedClient ? selectedClient.phone : manualPhone;
-  const cleanDigits = normalizePhoneDigits(targetPhone);
+  const cleanDigits = formatWhatsAppPhoneAR(targetPhone);
   const whatsappUrl = cleanDigits
     ? `https://wa.me/${cleanDigits}?text=${encodeURIComponent(whatsappMessage)}`
     : `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`;

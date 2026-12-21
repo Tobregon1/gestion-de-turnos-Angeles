@@ -1,14 +1,25 @@
-import type { Appointment, BusySlot } from '@/types/studio';
+import type {
+  Appointment,
+  BlockedDate,
+  BusySlot,
+  DaySchedule,
+  WeekdayKey,
+  WeeklyScheduleConfig,
+} from '@/types/studio';
 
-export type DayAvailabilityStatus = 'available' | 'partial' | 'full' | 'closed';
-export type PublicDayStatus = 'available' | 'full' | 'closed' | 'past';
+export type DayAvailabilityStatus =
+  | 'available'
+  | 'partial'
+  | 'full'
+  | 'closed'
+  | 'blocked';
 
-export interface WorkingHoursConfig {
-  startHour: string; // HH:mm
-  endHour: string; // HH:mm
-  minSlotMinutes: number; // Duración mínima para considerar un hueco disponible
-  workingDays: number[]; // 0 = Dom, 1 = Lun, ..., 6 = Sáb
-}
+export type PublicDayStatus =
+  | 'available'
+  | 'full'
+  | 'closed'
+  | 'blocked'
+  | 'past';
 
 export interface TimeWindow {
   startMinutes: number;
@@ -27,6 +38,8 @@ export interface ProfessionalDayAvailability {
   freeWindows: TimeWindow[];
   availableSlots: number;
   isFull: boolean;
+  isBlocked: boolean;
+  blockReason: string | null;
   status: Exclude<DayAvailabilityStatus, 'closed'>;
 }
 
@@ -34,6 +47,10 @@ export interface DayAvailabilitySummary {
   date: string; // YYYY-MM-DD
   status: DayAvailabilityStatus;
   isClosedDay: boolean;
+  isBlockedDay: boolean;
+  daySchedule: DaySchedule;
+  salonBlock: BlockedDate | null;
+  dayBlocks: BlockedDate[];
   activeAppointments: number;
   totalOccupiedMinutes: number;
   totalCapacityMinutes: number;
@@ -48,14 +65,91 @@ export interface CalendarCell {
   inCurrentMonth: boolean;
 }
 
-const WORKING_HOURS_STORAGE_KEY = 'angeles_working_hours_v1';
+export const WEEKDAY_KEYS: WeekdayKey[] = ['1', '2', '3', '4', '5', '6', '0'];
 
-export const DEFAULT_WORKING_HOURS: WorkingHoursConfig = {
-  startHour: '09:00',
-  endHour: '19:00',
-  minSlotMinutes: 45,
-  workingDays: [1, 2, 3, 4, 5, 6], // Lunes a Sábado
+export const WEEKDAY_LABELS: Record<
+  WeekdayKey,
+  { short: string; full: string }
+> = {
+  '0': { short: 'Dom', full: 'Domingo' },
+  '1': { short: 'Lun', full: 'Lunes' },
+  '2': { short: 'Mar', full: 'Martes' },
+  '3': { short: 'Mié', full: 'Miércoles' },
+  '4': { short: 'Jue', full: 'Jueves' },
+  '5': { short: 'Vie', full: 'Viernes' },
+  '6': { short: 'Sáb', full: 'Sábado' },
 };
+
+export const DEFAULT_WEEKLY_SCHEDULE: WeeklyScheduleConfig = {
+  minSlotMinutes: 45,
+  days: {
+    '0': { enabled: false, start: '09:00', end: '15:00' },
+    '1': { enabled: true, start: '09:00', end: '19:00' },
+    '2': { enabled: true, start: '09:00', end: '19:00' },
+    '3': { enabled: true, start: '09:00', end: '19:00' },
+    '4': { enabled: true, start: '09:00', end: '19:00' },
+    '5': { enabled: true, start: '09:00', end: '19:00' },
+    '6': { enabled: true, start: '09:00', end: '19:00' },
+  },
+};
+
+const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function cloneWeeklySchedule(
+  schedule: WeeklyScheduleConfig
+): WeeklyScheduleConfig {
+  return {
+    minSlotMinutes: schedule.minSlotMinutes,
+    days: {
+      '0': { ...schedule.days['0'] },
+      '1': { ...schedule.days['1'] },
+      '2': { ...schedule.days['2'] },
+      '3': { ...schedule.days['3'] },
+      '4': { ...schedule.days['4'] },
+      '5': { ...schedule.days['5'] },
+      '6': { ...schedule.days['6'] },
+    },
+  };
+}
+
+export function normalizeWeeklySchedule(
+  raw?: Partial<WeeklyScheduleConfig> | null
+): WeeklyScheduleConfig {
+  const base = cloneWeeklySchedule(DEFAULT_WEEKLY_SCHEDULE);
+  if (!raw || typeof raw !== 'object') return base;
+
+  const minSlot = Number(raw.minSlotMinutes);
+  if (Number.isFinite(minSlot) && minSlot >= 15 && minSlot <= 180) {
+    base.minSlotMinutes = Math.round(minSlot);
+  }
+
+  const rawDays = raw.days as Record<string, Partial<DaySchedule>> | undefined;
+  if (rawDays && typeof rawDays === 'object') {
+    for (const key of ['0', '1', '2', '3', '4', '5', '6'] as WeekdayKey[]) {
+      const candidate = rawDays[key];
+      if (!candidate || typeof candidate !== 'object') continue;
+      const start =
+        typeof candidate.start === 'string' && HHMM_REGEX.test(candidate.start)
+          ? candidate.start
+          : base.days[key].start;
+      const end =
+        typeof candidate.end === 'string' && HHMM_REGEX.test(candidate.end)
+          ? candidate.end
+          : base.days[key].end;
+      const validRange = timeToMinutes(end) > timeToMinutes(start);
+      base.days[key] = {
+        enabled:
+          typeof candidate.enabled === 'boolean'
+            ? candidate.enabled
+            : base.days[key].enabled,
+        start: validRange ? start : base.days[key].start,
+        end: validRange ? end : base.days[key].end,
+      };
+    }
+  }
+
+  return base;
+}
 
 export function timeToMinutes(hhmm: string): number {
   const [hStr, mStr] = (hhmm || '').split(':');
@@ -85,68 +179,170 @@ export function toISODate(year: number, monthIndex: number, day: number): string
   return `${year}-${m}-${d}`;
 }
 
+export function formatShortDateAR(isoDate: string): string {
+  const [y, m, d] = (isoDate || '').split('-');
+  if (!y || !m || !d) return isoDate;
+  return `${d}/${m}/${y}`;
+}
+
 export function getDayOfWeekFromISO(dateISO: string): number {
   const [y, m, d] = dateISO.split('-').map(Number);
   if (!y || !m || !d) return 1;
   return new Date(y, m - 1, d).getDay();
 }
 
-export function loadWorkingHoursConfig(): WorkingHoursConfig {
-  if (typeof window === 'undefined') return DEFAULT_WORKING_HOURS;
-  try {
-    const raw = window.localStorage.getItem(WORKING_HOURS_STORAGE_KEY);
-    if (!raw) return DEFAULT_WORKING_HOURS;
-    const parsed = JSON.parse(raw) as Partial<WorkingHoursConfig>;
-    const startMin = timeToMinutes(parsed.startHour ?? '');
-    const endMin = timeToMinutes(parsed.endHour ?? '');
-    if (
-      typeof parsed.startHour === 'string' &&
-      typeof parsed.endHour === 'string' &&
-      endMin > startMin &&
-      typeof parsed.minSlotMinutes === 'number' &&
-      parsed.minSlotMinutes >= 15 &&
-      Array.isArray(parsed.workingDays)
-    ) {
-      return {
-        startHour: parsed.startHour,
-        endHour: parsed.endHour,
-        minSlotMinutes: parsed.minSlotMinutes,
-        workingDays: parsed.workingDays.filter(
-          (d): d is number => typeof d === 'number' && d >= 0 && d <= 6
-        ),
-      };
-    }
-  } catch {
-    // Fallback a configuración por defecto
-  }
-  return DEFAULT_WORKING_HOURS;
+export function getDayScheduleForDate(
+  dateISO: string,
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE
+): DaySchedule {
+  const key = String(getDayOfWeekFromISO(dateISO)) as WeekdayKey;
+  return schedule.days[key] ?? DEFAULT_WEEKLY_SCHEDULE.days[key];
 }
 
-export function saveWorkingHoursConfig(config: WorkingHoursConfig): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(
-      WORKING_HOURS_STORAGE_KEY,
-      JSON.stringify(config)
-    );
-  } catch {
-    // Ignora errores de cuota en modo privado
+export function summarizeWeeklySchedule(
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE
+): string {
+  const enabledDays = WEEKDAY_KEYS.map((k) => schedule.days[k]).filter(
+    (d) => d.enabled
+  );
+  if (enabledDays.length === 0) return 'Sin días habilitados';
+
+  const first = enabledDays[0];
+  const allSame = enabledDays.every(
+    (d) => d.start === first.start && d.end === first.end
+  );
+  if (allSame) {
+    return `${first.start}–${first.end}`;
   }
+
+  let earliest = first.start;
+  let latest = first.end;
+  for (const d of enabledDays) {
+    if (d.start < earliest) earliest = d.start;
+    if (d.end > latest) latest = d.end;
+  }
+  return `${earliest}–${latest} (según día)`;
 }
 
 function normalizeName(name: string): string {
   return name.trim().toLowerCase();
 }
 
+export function findSalonBlockForDate(
+  dateISO: string,
+  blockedDates: BlockedDate[] = []
+): BlockedDate | null {
+  return (
+    blockedDates.find(
+      (b) => b.date === dateISO && (!b.professional || b.professional.trim() === '')
+    ) ?? null
+  );
+}
+
+export function findBlockForProfessionalOnDate(
+  dateISO: string,
+  professional: string,
+  blockedDates: BlockedDate[] = []
+): BlockedDate | null {
+  const salonBlock = findSalonBlockForDate(dateISO, blockedDates);
+  if (salonBlock) return salonBlock;
+
+  const target = normalizeName(professional);
+  return (
+    blockedDates.find(
+      (b) =>
+        b.date === dateISO &&
+        Boolean(b.professional) &&
+        normalizeName(b.professional!) === target
+    ) ?? null
+  );
+}
+
+export function getBlocksForDate(
+  dateISO: string,
+  blockedDates: BlockedDate[] = []
+): BlockedDate[] {
+  return blockedDates
+    .filter((b) => b.date === dateISO)
+    .toSorted((a, b) => {
+      if (!a.professional && b.professional) return -1;
+      if (a.professional && !b.professional) return 1;
+      return (a.professional ?? '').localeCompare(b.professional ?? '');
+    });
+}
+
+export function validateSlotAgainstSchedule(params: {
+  dateISO: string;
+  time: string;
+  duration: number;
+  professional: string;
+  schedule: WeeklyScheduleConfig;
+  blockedDates: BlockedDate[];
+}): { ok: true } | { ok: false; reason: string } {
+  const { dateISO, time, duration, professional, schedule, blockedDates } =
+    params;
+
+  const block = findBlockForProfessionalOnDate(
+    dateISO,
+    professional,
+    blockedDates
+  );
+  if (block) {
+    const formattedDate = formatShortDateAR(dateISO);
+    if (!block.professional) {
+      return {
+        ok: false,
+        reason: block.reason
+          ? `El salón no atiende el ${formattedDate} (${block.reason}).`
+          : `El salón está cerrado el ${formattedDate}.`,
+      };
+    }
+    return {
+      ok: false,
+      reason: block.reason
+        ? `${professional} no atiende el ${formattedDate} (${block.reason}).`
+        : `${professional} no tiene disponibilidad el ${formattedDate}.`,
+    };
+  }
+
+  const daySchedule = getDayScheduleForDate(dateISO, schedule);
+  if (!daySchedule.enabled) {
+    const weekday =
+      WEEKDAY_LABELS[String(getDayOfWeekFromISO(dateISO)) as WeekdayKey]
+        ?.full ?? 'ese día';
+    return {
+      ok: false,
+      reason: `El salón permanece cerrado los días ${weekday.toLowerCase()}.`,
+    };
+  }
+
+  const workStart = timeToMinutes(daySchedule.start);
+  const workEnd = timeToMinutes(daySchedule.end);
+  const slotStart = timeToMinutes(time);
+  const slotEnd = slotStart + Math.max(15, Number(duration) || 60);
+
+  if (slotStart < workStart || slotEnd > workEnd) {
+    return {
+      ok: false,
+      reason: `El horario elegido (${time}) queda fuera del horario de atención de ese día (${daySchedule.start} a ${daySchedule.end} hs).`,
+    };
+  }
+
+  return { ok: true };
+}
+
 export function computeProfessionalDayAvailability(
+  dateISO: string,
   professional: string,
   dayAppointments: Appointment[],
-  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE,
+  blockedDates: BlockedDate[] = []
 ): ProfessionalDayAvailability {
-  const workStart = timeToMinutes(config.startHour);
-  const workEnd = Math.max(workStart + 60, timeToMinutes(config.endHour));
+  const daySchedule = getDayScheduleForDate(dateISO, schedule);
+  const workStart = timeToMinutes(daySchedule.start);
+  const workEnd = Math.max(workStart + 60, timeToMinutes(daySchedule.end));
   const totalMinutes = workEnd - workStart;
-  const minSlot = Math.max(15, config.minSlotMinutes);
+  const minSlot = Math.max(15, schedule.minSlotMinutes);
 
   const normalizedProf = normalizeName(professional);
   const activeApts = dayAppointments.filter(
@@ -154,6 +350,30 @@ export function computeProfessionalDayAvailability(
       apt.status !== 'Cancelado' &&
       normalizeName(apt.professional) === normalizedProf
   );
+
+  const block = findBlockForProfessionalOnDate(
+    dateISO,
+    professional,
+    blockedDates
+  );
+
+  if (block) {
+    return {
+      professional,
+      activeAppointments: activeApts.length,
+      occupiedMinutes: 0,
+      totalMinutes: 0,
+      occupancyPct: 0,
+      freeWindows: [],
+      availableSlots: 0,
+      isFull: false,
+      isBlocked: true,
+      blockReason:
+        block.reason ||
+        (block.professional ? 'Día libre / franco' : 'Feriado / cerrado'),
+      status: 'blocked',
+    };
+  }
 
   // Construye intervalos ocupados dentro de la jornada laboral
   const rawIntervals: Array<[number, number]> = [];
@@ -235,6 +455,8 @@ export function computeProfessionalDayAvailability(
     freeWindows,
     availableSlots,
     isFull,
+    isBlocked: false,
+    blockReason: null,
     status,
   };
 }
@@ -243,10 +465,11 @@ export function computeDayAvailability(
   dateISO: string,
   scopedProfessionals: string[],
   dayAppointments: Appointment[],
-  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE,
+  blockedDates: BlockedDate[] = []
 ): DayAvailabilitySummary {
-  const dayOfWeek = getDayOfWeekFromISO(dateISO);
-  const isClosedDay = !config.workingDays.includes(dayOfWeek);
+  const daySchedule = getDayScheduleForDate(dateISO, schedule);
+  const isClosedDay = !daySchedule.enabled;
   const activeDayAppointments = dayAppointments.filter(
     (apt) => apt.status !== 'Cancelado'
   );
@@ -263,19 +486,39 @@ export function computeDayAvailability(
           )
         );
 
-  const byProfessional = profList.map((prof) =>
-    computeProfessionalDayAvailability(prof, activeDayAppointments, config)
+  const salonBlock = findSalonBlockForDate(dateISO, blockedDates);
+  const profSet = new Set(profList.map(normalizeName));
+  const dayBlocks = getBlocksForDate(dateISO, blockedDates).filter(
+    (b) =>
+      !b.professional ||
+      profSet.size === 0 ||
+      profSet.has(normalizeName(b.professional))
   );
 
-  const totalOccupiedMinutes = byProfessional.reduce(
+  const byProfessional = profList.map((prof) =>
+    computeProfessionalDayAvailability(
+      dateISO,
+      prof,
+      activeDayAppointments,
+      schedule,
+      blockedDates
+    )
+  );
+
+  const openProfessionals = byProfessional.filter((p) => !p.isBlocked);
+  const isBlockedDay =
+    Boolean(salonBlock) ||
+    (byProfessional.length > 0 && openProfessionals.length === 0);
+
+  const totalOccupiedMinutes = openProfessionals.reduce(
     (sum, p) => sum + p.occupiedMinutes,
     0
   );
-  const totalCapacityMinutes = byProfessional.reduce(
+  const totalCapacityMinutes = openProfessionals.reduce(
     (sum, p) => sum + p.totalMinutes,
     0
   );
-  const totalAvailableSlots = byProfessional.reduce(
+  const totalAvailableSlots = openProfessionals.reduce(
     (sum, p) => sum + p.availableSlots,
     0
   );
@@ -288,20 +531,32 @@ export function computeDayAvailability(
       : 0;
 
   let status: DayAvailabilityStatus;
-  if (isClosedDay && activeDayAppointments.length === 0) {
+  if (isBlockedDay) {
+    status = 'blocked';
+  } else if (isClosedDay && activeDayAppointments.length === 0) {
     status = 'closed';
-  } else if (activeDayAppointments.length === 0) {
-    status = 'available';
-  } else if (byProfessional.length > 0 && byProfessional.every((p) => p.isFull)) {
+  } else if (
+    openProfessionals.length > 0 &&
+    openProfessionals.every((p) => p.isFull)
+  ) {
     status = 'full';
-  } else {
+  } else if (
+    activeDayAppointments.length > 0 ||
+    byProfessional.some((p) => p.isBlocked)
+  ) {
     status = 'partial';
+  } else {
+    status = 'available';
   }
 
   return {
     date: dateISO,
     status,
     isClosedDay,
+    isBlockedDay,
+    daySchedule,
+    salonBlock,
+    dayBlocks,
     activeAppointments: activeDayAppointments.length,
     totalOccupiedMinutes,
     totalCapacityMinutes,
@@ -430,11 +685,16 @@ export function generateBookableStartTimes(
   professional: string,
   serviceDuration: number,
   busySlots: BusySlot[],
-  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS,
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE,
+  blockedDates: BlockedDate[] = [],
   now: { todayISO: string; nowMinutes: number } | null = null
 ): string[] {
-  const dayOfWeek = getDayOfWeekFromISO(dateISO);
-  if (!config.workingDays.includes(dayOfWeek)) {
+  const daySchedule = getDayScheduleForDate(dateISO, schedule);
+  if (!daySchedule.enabled) {
+    return [];
+  }
+
+  if (findBlockForProfessionalOnDate(dateISO, professional, blockedDates)) {
     return [];
   }
 
@@ -442,8 +702,8 @@ export function generateBookableStartTimes(
     return [];
   }
 
-  const workStart = timeToMinutes(config.startHour);
-  const workEnd = Math.max(workStart + 60, timeToMinutes(config.endHour));
+  const workStart = timeToMinutes(daySchedule.start);
+  const workEnd = Math.max(workStart + 60, timeToMinutes(daySchedule.end));
   const duration = Math.max(15, Number(serviceDuration) || 60);
   const normalizedProf = normalizeName(professional);
 
@@ -520,15 +780,33 @@ export function computePublicDayStatus(
   professional: string,
   serviceDuration: number,
   busySlots: BusySlot[],
-  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS,
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE,
+  blockedDates: BlockedDate[] = [],
   now: { todayISO: string; nowMinutes: number } | null = null
-): { status: PublicDayStatus; slotsCount: number } {
+): { status: PublicDayStatus; slotsCount: number; blockReason?: string | null } {
   if (now && dateISO < now.todayISO) {
     return { status: 'past', slotsCount: 0 };
   }
 
-  const dayOfWeek = getDayOfWeekFromISO(dateISO);
-  if (!config.workingDays.includes(dayOfWeek)) {
+  const block = findBlockForProfessionalOnDate(
+    dateISO,
+    professional,
+    blockedDates
+  );
+  if (block) {
+    return {
+      status: 'blocked',
+      slotsCount: 0,
+      blockReason:
+        block.reason ||
+        (block.professional
+          ? `${block.professional} no atiende`
+          : 'Feriado / cerrado'),
+    };
+  }
+
+  const daySchedule = getDayScheduleForDate(dateISO, schedule);
+  if (!daySchedule.enabled) {
     return { status: 'closed', slotsCount: 0 };
   }
 
@@ -537,7 +815,8 @@ export function computePublicDayStatus(
     professional,
     serviceDuration,
     busySlots,
-    config,
+    schedule,
+    blockedDates,
     now
   );
 
@@ -602,6 +881,7 @@ export interface ComboDayAvailability {
   firstTimes: string[];
   secondAllTimes: string[];
   slotsCount: number;
+  blockReason?: string | null;
 }
 
 /**
@@ -614,15 +894,52 @@ export function computeComboDayAvailability(
   first: { professional: string; duration: number },
   second: { professional: string; duration: number },
   busySlots: BusySlot[],
-  config: WorkingHoursConfig = DEFAULT_WORKING_HOURS,
+  schedule: WeeklyScheduleConfig = DEFAULT_WEEKLY_SCHEDULE,
+  blockedDates: BlockedDate[] = [],
   now: { todayISO: string; nowMinutes: number } | null = null
 ): ComboDayAvailability {
   if (now && dateISO < now.todayISO) {
     return { status: 'past', firstTimes: [], secondAllTimes: [], slotsCount: 0 };
   }
 
-  const dayOfWeek = getDayOfWeekFromISO(dateISO);
-  if (!config.workingDays.includes(dayOfWeek)) {
+  const salonBlock = findSalonBlockForDate(dateISO, blockedDates);
+  if (salonBlock) {
+    return {
+      status: 'blocked',
+      firstTimes: [],
+      secondAllTimes: [],
+      slotsCount: 0,
+      blockReason: salonBlock.reason || 'Feriado / cerrado',
+    };
+  }
+
+  const block1 = findBlockForProfessionalOnDate(
+    dateISO,
+    first.professional,
+    blockedDates
+  );
+  const block2 = findBlockForProfessionalOnDate(
+    dateISO,
+    second.professional,
+    blockedDates
+  );
+  if (block1 || block2) {
+    const chosen = block1 ?? block2!;
+    return {
+      status: 'blocked',
+      firstTimes: [],
+      secondAllTimes: [],
+      slotsCount: 0,
+      blockReason:
+        chosen.reason ||
+        (chosen.professional
+          ? `${chosen.professional} no atiende`
+          : 'Feriado / cerrado'),
+    };
+  }
+
+  const daySchedule = getDayScheduleForDate(dateISO, schedule);
+  if (!daySchedule.enabled) {
     return {
       status: 'closed',
       firstTimes: [],
@@ -636,7 +953,8 @@ export function computeComboDayAvailability(
     first.professional,
     first.duration,
     busySlots,
-    config,
+    schedule,
+    blockedDates,
     now
   );
   const secondAllTimes = generateBookableStartTimes(
@@ -644,7 +962,8 @@ export function computeComboDayAvailability(
     second.professional,
     second.duration,
     busySlots,
-    config,
+    schedule,
+    blockedDates,
     now
   );
 
@@ -666,5 +985,3 @@ export function computeComboDayAvailability(
     slotsCount: compatibleFirstTimes.length,
   };
 }
-
-

@@ -4,21 +4,56 @@ import { MessageCircle, Pencil, Search, Trash2, UserPlus } from 'lucide-react';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
+  buildAppointmentWhatsAppUrl,
   buildWhatsAppReminderUrl,
   formatARS,
+  formatDateAR,
   getInitials,
+  getTodayISO,
 } from '@/lib/formatters';
 import { canDeleteClient } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
+import type { Appointment, Service } from '@/types/studio';
 
 export function ClientsView() {
   const currentUser = useStudioStore((s) => s.currentUser);
   const clients = useStudioStore((s) => s.clients);
+  const appointments = useStudioStore((s) => s.appointments);
+  const services = useStudioStore((s) => s.services);
   const openClientModal = useStudioStore((s) => s.openClientModal);
   const deleteClient = useStudioStore((s) => s.deleteClient);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
 
   const allowDelete = canDeleteClient(currentUser);
+
+  const serviceMap = useMemo(() => {
+    const map = new Map<string, Service>();
+    for (const srv of services) map.set(srv.id, srv);
+    return map;
+  }, [services]);
+
+  // Próximo turno activo de cada clienta para armar el recordatorio de WhatsApp con datos reales
+  const nextAppointmentByClient = useMemo(() => {
+    const today = getTodayISO();
+    const map = new Map<string, Appointment>();
+    const upcoming = appointments
+      .filter(
+        (apt) =>
+          apt.date >= today &&
+          apt.status !== 'Cancelado' &&
+          apt.status !== 'Completado'
+      )
+      .toSorted((a, b) =>
+        `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
+      );
+
+    for (const apt of upcoming) {
+      if (apt.clientId && !map.has(apt.clientId)) {
+        map.set(apt.clientId, apt);
+      }
+    }
+    return map;
+  }, [appointments]);
 
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -79,7 +114,24 @@ export function ClientsView() {
           </div>
         ) : (
           filtered.map((cli) => {
-            const waUrl = buildWhatsAppReminderUrl(cli.name, cli.phone);
+            const nextApt = nextAppointmentByClient.get(cli.id);
+            const nextService = nextApt
+              ? serviceMap.get(nextApt.serviceId)
+              : undefined;
+            const waUrl = nextApt
+              ? buildAppointmentWhatsAppUrl({
+                  clientName: cli.name,
+                  phone: cli.phone,
+                  serviceName: nextService?.name ?? 'tu servicio',
+                  professional: nextApt.professional,
+                  date: nextApt.date,
+                  time: nextApt.time,
+                  bookingCode: nextApt.bookingCode,
+                })
+              : buildWhatsAppReminderUrl(cli.name, cli.phone);
+            const waTitle = nextApt
+              ? `Recordar turno del ${formatDateAR(nextApt.date)} a las ${nextApt.time} hs por WhatsApp`
+              : 'Enviar WhatsApp';
             const initials = getInitials(cli.name);
 
             return (
@@ -112,7 +164,7 @@ export function ClientsView() {
                       href={waUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      title="Enviar WhatsApp"
+                      title={waTitle}
                       aria-label={`Enviar WhatsApp a ${cli.name}`}
                       className="p-2 rounded-xl bg-emerald-50 text-emerald-600 hover:bg-emerald-100 transition-colors"
                     >

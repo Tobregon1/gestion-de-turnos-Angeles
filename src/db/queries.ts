@@ -2,7 +2,9 @@ import { and, asc, desc, eq, gte, like, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import {
   appointments,
+  blockedDates,
   clients,
+  scheduleSettings,
   services,
   transactions,
   users,
@@ -12,16 +14,20 @@ import {
   verifyPasswordServer,
 } from '@/lib/auth-server';
 import {
+  DEFAULT_WEEKLY_SCHEDULE,
   generateBookingCode,
   intervalsOverlap,
+  normalizeWeeklySchedule,
   phonesMatch,
   timeToMinutes,
+  validateSlotAgainstSchedule,
 } from '@/lib/availability';
 import { generateId, getTodayISO } from '@/lib/formatters';
 import { filterSnapshotForUser, getRoleRubros } from '@/lib/permissions';
 import { DEFAULT_PROFESSIONALS, DEFAULT_STAFF } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
+  BlockedDateFormInput,
   CheckoutFormInput,
   ClientFormInput,
   CreateUserFormInput,
@@ -31,11 +37,13 @@ import type {
   ServiceFormInput,
   TransactionFormInput,
   UpdateUserFormInput,
+  WeeklyScheduleInput,
 } from '@/lib/validators';
 import type {
   Appointment,
   AppointmentSource,
   AppointmentStatus,
+  BlockedDate,
   CheckoutResult,
   Client,
   PaymentMethod,
@@ -51,6 +59,7 @@ import type {
   TransactionCategory,
   TransactionType,
   UserRole,
+  WeeklyScheduleConfig,
 } from '@/types/studio';
 
 export class DomainError extends Error {
@@ -134,6 +143,25 @@ function mapTransaction(row: typeof transactions.$inferSelect): Transaction {
     category: row.category as TransactionCategory,
     appointmentId: row.appointmentId,
   };
+}
+
+function mapBlockedDate(row: typeof blockedDates.$inferSelect): BlockedDate {
+  return {
+    id: row.id,
+    date: row.date,
+    professional: row.professional ?? null,
+    reason: row.reason,
+  };
+}
+
+function mapScheduleRow(
+  row?: typeof scheduleSettings.$inferSelect
+): WeeklyScheduleConfig {
+  if (!row) return normalizeWeeklySchedule(DEFAULT_WEEKLY_SCHEDULE);
+  return normalizeWeeklySchedule({
+    minSlotMinutes: row.minSlotMinutes,
+    days: row.days,
+  });
 }
 
 export async function fetchAllUsers(): Promise<StudioUser[]> {
@@ -334,23 +362,38 @@ export async function fetchStudioSnapshot(
 ): Promise<StudioSnapshot> {
   const db = getDb();
 
-  const [userRows, serviceRows, clientRows, appointmentRows, transactionRows] =
-    await Promise.all([
-      db.select().from(users).orderBy(asc(users.role), asc(users.displayName)),
-      db
-        .select()
-        .from(services)
-        .orderBy(asc(services.category), asc(services.name)),
-      db.select().from(clients).orderBy(desc(clients.createdAt)),
-      db
-        .select()
-        .from(appointments)
-        .orderBy(asc(appointments.date), asc(appointments.time)),
-      db
-        .select()
-        .from(transactions)
-        .orderBy(desc(transactions.date), desc(transactions.createdAt)),
-    ]);
+  const [
+    userRows,
+    serviceRows,
+    clientRows,
+    appointmentRows,
+    transactionRows,
+    scheduleRows,
+    blockedRows,
+  ] = await Promise.all([
+    db.select().from(users).orderBy(asc(users.role), asc(users.displayName)),
+    db
+      .select()
+      .from(services)
+      .orderBy(asc(services.category), asc(services.name)),
+    db.select().from(clients).orderBy(desc(clients.createdAt)),
+    db
+      .select()
+      .from(appointments)
+      .orderBy(asc(appointments.date), asc(appointments.time)),
+    db
+      .select()
+      .from(transactions)
+      .orderBy(desc(transactions.date), desc(transactions.createdAt)),
+    db
+      .select()
+      .from(scheduleSettings)
+      .where(eq(scheduleSettings.id, 'salon')),
+    db
+      .select()
+      .from(blockedDates)
+      .orderBy(asc(blockedDates.date), asc(blockedDates.createdAt)),
+  ]);
 
   const mappedUsers = userRows.map(mapUser);
   const staff: StaffMember[] =
@@ -370,6 +413,8 @@ export async function fetchStudioSnapshot(
     clients: clientRows.map(mapClient),
     appointments: appointmentRows.map(mapAppointment),
     transactions: transactionRows.map(mapTransaction),
+    schedule: mapScheduleRow(scheduleRows[0]),
+    blockedDates: blockedRows.map(mapBlockedDate),
   };
 
   return currentUser
@@ -681,6 +726,127 @@ export async function deleteTransactionRecord(id: string): Promise<boolean> {
 }
 
 // ============================================================================
+// Horarios de atención y días bloqueados / feriados
+// ============================================================================
+
+export async function fetchScheduleSettingsRecord(): Promise<WeeklyScheduleConfig> {
+  const db = getDb();
+  const [row] = await db
+    .select()
+    .from(scheduleSettings)
+    .where(eq(scheduleSettings.id, 'salon'));
+  return mapScheduleRow(row);
+}
+
+export async function upsertScheduleSettingsRecord(
+  input: WeeklyScheduleInput
+): Promise<WeeklyScheduleConfig> {
+  const db = getDb();
+  const normalized = normalizeWeeklySchedule(input);
+
+  const [saved] = await db
+    .insert(scheduleSettings)
+    .values({
+      id: 'salon',
+      minSlotMinutes: normalized.minSlotMinutes,
+      days: normalized.days,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: scheduleSettings.id,
+      set: {
+        minSlotMinutes: normalized.minSlotMinutes,
+        days: normalized.days,
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+
+  return mapScheduleRow(saved);
+}
+
+export async function fetchBlockedDatesRecords(
+  fromDate?: string
+): Promise<BlockedDate[]> {
+  const db = getDb();
+  const rows = fromDate
+    ? await db
+        .select()
+        .from(blockedDates)
+        .where(gte(blockedDates.date, fromDate))
+        .orderBy(asc(blockedDates.date), asc(blockedDates.createdAt))
+    : await db
+        .select()
+        .from(blockedDates)
+        .orderBy(asc(blockedDates.date), asc(blockedDates.createdAt));
+
+  return rows.map(mapBlockedDate);
+}
+
+export async function fetchBlockedDateById(
+  id: string
+): Promise<BlockedDate | null> {
+  const db = getDb();
+  const [row] = await db
+    .select()
+    .from(blockedDates)
+    .where(eq(blockedDates.id, id));
+  return row ? mapBlockedDate(row) : null;
+}
+
+export async function createBlockedDateRecord(
+  input: BlockedDateFormInput
+): Promise<BlockedDate> {
+  const db = getDb();
+  const normalizedProf = input.professional?.trim() || null;
+
+  return db.transaction(async (tx) => {
+    const existingForDate = await tx
+      .select()
+      .from(blockedDates)
+      .where(eq(blockedDates.date, input.date));
+
+    const duplicate = existingForDate.find((row) => {
+      if (!normalizedProf) return !row.professional;
+      return (
+        Boolean(row.professional) &&
+        row.professional!.trim().toLowerCase() === normalizedProf.toLowerCase()
+      );
+    });
+
+    if (duplicate) {
+      throw new DomainError(
+        normalizedProf
+          ? `${normalizedProf} ya tiene ese día marcado como libre/bloqueado.`
+          : 'Ese día ya está bloqueado para todo el salón.',
+        409
+      );
+    }
+
+    const [inserted] = await tx
+      .insert(blockedDates)
+      .values({
+        id: generateId('blk'),
+        date: input.date,
+        professional: normalizedProf,
+        reason: (input.reason ?? '').trim(),
+      })
+      .returning();
+
+    return mapBlockedDate(inserted);
+  });
+}
+
+export async function deleteBlockedDateRecord(id: string): Promise<boolean> {
+  const db = getDb();
+  const deleted = await db
+    .delete(blockedDates)
+    .where(eq(blockedDates.id, id))
+    .returning({ id: blockedDates.id });
+  return deleted.length > 0;
+}
+
+// ============================================================================
 // Portal público de autogestión de turnos (/reservar)
 // ============================================================================
 
@@ -688,31 +854,41 @@ export async function fetchPublicBookingCatalog(): Promise<PublicBookingCatalog>
   const db = getDb();
   const today = getTodayISO();
 
-  const [serviceRows, userRows, busyRows] = await Promise.all([
-    db
-      .select()
-      .from(services)
-      .orderBy(asc(services.category), asc(services.name)),
-    db
-      .select()
-      .from(users)
-      .where(eq(users.active, true))
-      .orderBy(asc(users.displayName)),
-    db
-      .select({
-        date: appointments.date,
-        time: appointments.time,
-        duration: appointments.duration,
-        professional: appointments.professional,
-      })
-      .from(appointments)
-      .where(
-        and(
-          gte(appointments.date, today),
-          ne(appointments.status, 'Cancelado')
-        )
-      ),
-  ]);
+  const [serviceRows, userRows, busyRows, scheduleRows, blockedRows] =
+    await Promise.all([
+      db
+        .select()
+        .from(services)
+        .orderBy(asc(services.category), asc(services.name)),
+      db
+        .select()
+        .from(users)
+        .where(eq(users.active, true))
+        .orderBy(asc(users.displayName)),
+      db
+        .select({
+          date: appointments.date,
+          time: appointments.time,
+          duration: appointments.duration,
+          professional: appointments.professional,
+        })
+        .from(appointments)
+        .where(
+          and(
+            gte(appointments.date, today),
+            ne(appointments.status, 'Cancelado')
+          )
+        ),
+      db
+        .select()
+        .from(scheduleSettings)
+        .where(eq(scheduleSettings.id, 'salon')),
+      db
+        .select()
+        .from(blockedDates)
+        .where(gte(blockedDates.date, today))
+        .orderBy(asc(blockedDates.date), asc(blockedDates.createdAt)),
+    ]);
 
   const activeStaff = userRows.map(mapStaff);
   const specialists = activeStaff.filter((m) => m.role !== 'admin');
@@ -721,6 +897,8 @@ export async function fetchPublicBookingCatalog(): Promise<PublicBookingCatalog>
     services: serviceRows.map(mapService),
     staff: specialists.length > 0 ? specialists : activeStaff,
     busySlots: busyRows,
+    schedule: mapScheduleRow(scheduleRows[0]),
+    blockedDates: blockedRows.map(mapBlockedDate),
   };
 }
 
@@ -763,7 +941,17 @@ export async function createPublicBookingBatchRecord(
           ne(appointments.status, 'Cancelado')
         )
       );
+    const [scheduleRow] = await tx
+      .select()
+      .from(scheduleSettings)
+      .where(eq(scheduleSettings.id, 'salon'));
+    const dayBlockedRows = await tx
+      .select()
+      .from(blockedDates)
+      .where(eq(blockedDates.date, input.date));
 
+    const schedule = mapScheduleRow(scheduleRow);
+    const dayBlockedDates = dayBlockedRows.map(mapBlockedDate);
     const serviceMap = new Map(allServices.map((s) => [s.id, s]));
 
     // Resuelve y valida cada servicio + profesional
@@ -790,6 +978,19 @@ export async function createPublicBookingBatchRecord(
             `La profesional seleccionada no está disponible para ${serviceCategory}.`,
             400
           );
+        }
+
+        const scheduleCheck = validateSlotAgainstSchedule({
+          dateISO: input.date,
+          time: item.time,
+          duration: serviceRow.duration,
+          professional: matchedProf.displayName,
+          schedule,
+          blockedDates: dayBlockedDates,
+        });
+
+        if (!scheduleCheck.ok) {
+          throw new DomainError(scheduleCheck.reason, 400);
         }
 
         return {

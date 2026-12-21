@@ -1,3 +1,7 @@
+import {
+  cloneWeeklySchedule,
+  DEFAULT_WEEKLY_SCHEDULE,
+} from '@/lib/availability';
 import { getOffsetDateISO, getTodayISO } from '@/lib/formatters';
 import type {
   StaffMember,
@@ -337,5 +341,7 @@ export function getSeedData(): StudioSnapshot {
         category: 'Insumos',
       },
     ],
+    schedule: cloneWeeklySchedule(DEFAULT_WEEKLY_SCHEDULE),
+    blockedDates: [],
   };
 }

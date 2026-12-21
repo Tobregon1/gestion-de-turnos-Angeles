@@ -1,19 +1,24 @@
 'use client';
 
 import {
+  Building2,
   Calendar,
   CalendarCheck2,
+  CalendarOff,
   CalendarSearch,
   CalendarX2,
   CheckCircle,
   Clock,
+  MessageCircle,
   Pencil,
   Plus,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { AvailabilityCalendar } from '@/components/features/availability-calendar';
+import { ScheduleSettingsModal } from '@/components/modals/schedule-modal';
 import {
   CategoryBadge,
   StatusBadge,
@@ -23,12 +28,11 @@ import { Button } from '@/components/ui/button';
 import {
   computeDayAvailability,
   formatDurationCompact,
-  loadWorkingHoursConfig,
-  saveWorkingHoursConfig,
-  type WorkingHoursConfig,
 } from '@/lib/availability';
 import { cn } from '@/lib/cn';
 import {
+  buildAppointmentReminderMessage,
+  buildAppointmentWhatsAppUrl,
   formatARS,
   formatDateAR,
   formatFullDateAR,
@@ -36,6 +40,7 @@ import {
 } from '@/lib/formatters';
 import {
   canAccessAppointment,
+  canManageBlockedDate,
   getAllowedRubros,
   getRoleRubros,
 } from '@/lib/permissions';
@@ -59,12 +64,15 @@ export function AgendaView() {
   const clients = useStudioStore((s) => s.clients);
   const services = useStudioStore((s) => s.services);
   const staff = useStudioStore((s) => s.staff);
+  const schedule = useStudioStore((s) => s.schedule);
+  const blockedDates = useStudioStore((s) => s.blockedDates);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
   const openCheckoutModal = useStudioStore((s) => s.openCheckoutModal);
   const changeAppointmentStatus = useStudioStore(
     (s) => s.changeAppointmentStatus
   );
   const deleteAppointment = useStudioStore((s) => s.deleteAppointment);
+  const deleteBlockedDate = useStudioStore((s) => s.deleteBlockedDate);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
 
   const [filterDate, setFilterDate] = useState(getTodayISO);
@@ -76,14 +84,10 @@ export function AgendaView() {
   const [filterStatus, setFilterStatus] = useState<'Todos' | AppointmentStatus>(
     'Todos'
   );
-  const [workingHours, setWorkingHours] = useState<WorkingHoursConfig>(
-    loadWorkingHoursConfig
-  );
-
-  const handleChangeWorkingHours = (next: WorkingHoursConfig) => {
-    setWorkingHours(next);
-    saveWorkingHoursConfig(next);
-  };
+  const [settingsModal, setSettingsModal] = useState<{
+    open: boolean;
+    tab: 'hours' | 'blocks';
+  }>({ open: false, tab: 'hours' });
 
   const allowedRubros = getAllowedRubros(currentUser);
   const singleRubro = allowedRubros.length === 1 ? allowedRubros[0] : null;
@@ -179,9 +183,16 @@ export function AgendaView() {
       filterDate,
       scopedProfessionals,
       dayApts,
-      workingHours
+      schedule,
+      blockedDates
     );
-  }, [calendarAppointments, filterDate, scopedProfessionals, workingHours]);
+  }, [
+    calendarAppointments,
+    filterDate,
+    scopedProfessionals,
+    schedule,
+    blockedDates,
+  ]);
 
   // Lista final de turnos (aplica además fecha y estado)
   const filtered = useMemo(() => {
@@ -336,8 +347,11 @@ export function AgendaView() {
             }}
             appointments={calendarAppointments}
             scopedProfessionals={scopedProfessionals}
-            workingHours={workingHours}
-            onChangeWorkingHours={handleChangeWorkingHours}
+            schedule={schedule}
+            blockedDates={blockedDates}
+            onOpenSettings={(tab = 'hours') =>
+              setSettingsModal({ open: true, tab })
+            }
             scopeDescription={scopeDescription}
           />
         </div>
@@ -348,49 +362,132 @@ export function AgendaView() {
             <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                    Disponibilidad del día
-                  </p>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Disponibilidad del día
+                    </p>
+                    <span className="text-[11px] font-medium text-ink-secondary tabular-nums">
+                      •{' '}
+                      {selectedDaySummary.daySchedule.enabled
+                        ? `${selectedDaySummary.daySchedule.start}–${selectedDaySummary.daySchedule.end} hs`
+                        : 'Cerrado habitualmente'}
+                    </span>
+                  </div>
                   <h3 className="font-serif text-lg font-semibold text-ink-primary capitalize mt-0.5">
                     {formatSelectedDateTitle(filterDate)}
                   </h3>
                 </div>
 
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border self-start sm:self-auto',
-                    selectedDaySummary.status === 'full'
-                      ? 'bg-rose-50 text-rose-700 border-rose-200'
-                      : selectedDaySummary.status === 'partial'
-                        ? 'bg-amber-50 text-amber-800 border-amber-200'
-                        : selectedDaySummary.status === 'available'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-beige-100 text-ink-muted border-beige-200'
-                  )}
-                >
-                  {selectedDaySummary.status === 'full' ? (
-                    <>
-                      <CalendarX2 className="w-3.5 h-3.5" />
-                      <span>Completo — sin cupos</span>
-                    </>
-                  ) : selectedDaySummary.status === 'partial' ? (
-                    <>
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>
-                        Con disponibilidad ({selectedDaySummary.occupancyPct}%
-                        ocupado)
-                      </span>
-                    </>
-                  ) : selectedDaySummary.status === 'available' ? (
-                    <>
-                      <CalendarCheck2 className="w-3.5 h-3.5" />
-                      <span>Día disponible</span>
-                    </>
-                  ) : (
-                    <span>Día no laboral</span>
-                  )}
-                </span>
+                <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border',
+                      selectedDaySummary.status === 'blocked'
+                        ? 'bg-slate-100 text-slate-700 border-slate-300'
+                        : selectedDaySummary.status === 'full'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : selectedDaySummary.status === 'partial'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : selectedDaySummary.status === 'available'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-beige-100 text-ink-muted border-beige-200'
+                    )}
+                  >
+                    {selectedDaySummary.status === 'blocked' ? (
+                      <>
+                        <CalendarOff className="w-3.5 h-3.5" />
+                        <span>
+                          {selectedDaySummary.salonBlock
+                            ? selectedDaySummary.salonBlock.reason ||
+                              'Feriado / Cerrado'
+                            : 'Día libre / bloqueado'}
+                        </span>
+                      </>
+                    ) : selectedDaySummary.status === 'full' ? (
+                      <>
+                        <CalendarX2 className="w-3.5 h-3.5" />
+                        <span>Completo — sin cupos</span>
+                      </>
+                    ) : selectedDaySummary.status === 'partial' ? (
+                      <>
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>
+                          Con disponibilidad ({selectedDaySummary.occupancyPct}%
+                          ocupado)
+                        </span>
+                      </>
+                    ) : selectedDaySummary.status === 'available' ? (
+                      <>
+                        <CalendarCheck2 className="w-3.5 h-3.5" />
+                        <span>Día disponible</span>
+                      </>
+                    ) : (
+                      <span>Día no laboral</span>
+                    )}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettingsModal({ open: true, tab: 'blocks' })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-beige-50 hover:bg-slate-100 border border-beige-200 hover:border-slate-300 text-[11px] font-semibold text-ink-secondary hover:text-slate-700 transition-colors"
+                    title="Bloquear este día o cargar un feriado/franco"
+                  >
+                    <CalendarOff className="w-3 h-3" />
+                    <span>Bloquear día</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Bloqueos activos para esta fecha */}
+              {selectedDaySummary.dayBlocks.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                  {selectedDaySummary.dayBlocks.map((block) => {
+                    const canRemove = canManageBlockedDate(currentUser, block);
+                    return (
+                      <span
+                        key={block.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-700"
+                      >
+                        {block.professional ? (
+                          <UserCheck className="w-3.5 h-3.5 text-blush-400" />
+                        ) : (
+                          <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                        )}
+                        <span className="font-semibold">
+                          {block.professional ?? 'Todo el salón'}
+                        </span>
+                        {block.reason ? (
+                          <span className="text-slate-500">
+                            · {block.reason}
+                          </span>
+                        ) : null}
+                        {canRemove ? (
+                          <button
+                            type="button"
+                            onClick={() => void deleteBlockedDate(block.id)}
+                            title="Quitar bloqueo"
+                            aria-label="Quitar bloqueo"
+                            className="ml-0.5 p-0.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        ) : null}
+                      </span>
+                    );
+                  })}
+                  {selectedDaySummary.activeAppointments > 0 ? (
+                    <span className="text-[11px] text-amber-700 font-medium ml-auto">
+                      Hay {selectedDaySummary.activeAppointments}{' '}
+                      {selectedDaySummary.activeAppointments === 1
+                        ? 'turno previo'
+                        : 'turnos previos'}{' '}
+                      en esta fecha
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
 
               {selectedDaySummary.byProfessional.length > 0 &&
               selectedDaySummary.status !== 'closed' ? (
@@ -398,18 +495,25 @@ export function AgendaView() {
                   {selectedDaySummary.byProfessional.map((prof) => (
                     <div
                       key={prof.professional}
-                      className="p-3.5 rounded-2xl bg-beige-50/70 border border-beige-100 space-y-2.5"
+                      className={cn(
+                        'p-3.5 rounded-2xl border space-y-2.5',
+                        prof.isBlocked
+                          ? 'bg-slate-50/80 border-slate-200/80'
+                          : 'bg-beige-50/70 border-beige-100'
+                      )}
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2">
                           <span
                             className={cn(
                               'w-2 h-2 rounded-full shrink-0',
-                              prof.isFull
-                                ? 'bg-rose-500'
-                                : prof.activeAppointments > 0
-                                  ? 'bg-amber-400'
-                                  : 'bg-emerald-400'
+                              prof.isBlocked
+                                ? 'bg-slate-400'
+                                : prof.isFull
+                                  ? 'bg-rose-500'
+                                  : prof.activeAppointments > 0
+                                    ? 'bg-amber-400'
+                                    : 'bg-emerald-400'
                             )}
                           />
                           <span className="text-xs font-semibold text-ink-primary">
@@ -426,73 +530,86 @@ export function AgendaView() {
                         <span
                           className={cn(
                             'text-[11px] font-semibold tabular-nums',
-                            prof.isFull
-                              ? 'text-rose-700'
-                              : prof.activeAppointments > 0
-                                ? 'text-amber-800'
-                                : 'text-emerald-700'
+                            prof.isBlocked
+                              ? 'text-slate-600'
+                              : prof.isFull
+                                ? 'text-rose-700'
+                                : prof.activeAppointments > 0
+                                  ? 'text-amber-800'
+                                  : 'text-emerald-700'
                           )}
                         >
-                          {prof.isFull
-                            ? 'Agenda completa (100%)'
-                            : `${prof.occupancyPct}% ocupado`}
+                          {prof.isBlocked
+                            ? prof.blockReason || 'No atiende'
+                            : prof.isFull
+                              ? 'Agenda completa (100%)'
+                              : `${prof.occupancyPct}% ocupado`}
                         </span>
                       </div>
 
-                      <div className="w-full h-1.5 bg-beige-200/70 rounded-full overflow-hidden">
-                        <div
-                          style={{ width: `${prof.occupancyPct}%` }}
-                          className={cn(
-                            'h-full rounded-full transition-[width] duration-300',
-                            prof.isFull
-                              ? 'bg-rose-500'
-                              : prof.activeAppointments > 0
-                                ? 'bg-amber-400'
-                                : 'bg-emerald-400'
-                          )}
-                        />
-                      </div>
-
-                      {prof.isFull ? (
-                        <p className="text-[11px] text-rose-700 font-medium">
-                          Todos los horarios ocupados para este día.
+                      {prof.isBlocked ? (
+                        <p className="text-[11px] text-slate-600">
+                          Bloqueado para reservas online en{' '}
+                          <strong className="font-semibold">/reservar</strong>.
                         </p>
                       ) : (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] text-ink-muted mr-1">
-                            Horarios libres:
-                          </span>
-                          {prof.freeWindows.map((win) => (
-                            <button
-                              key={`${prof.professional}-${win.start}-${win.end}`}
-                              type="button"
-                              onClick={() =>
-                                openAppointmentModal(
-                                  null,
-                                  filterDate,
-                                  win.start,
-                                  prof.professional
-                                )
-                              }
-                              title={`Agendar con ${prof.professional} a las ${win.start} (${formatDurationCompact(win.minutes)} disponibles)`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-blush-50 border border-beige-200 hover:border-blush-300 text-[11px] font-semibold text-ink-primary hover:text-blush-400 transition-colors tabular-nums"
-                            >
-                              <Plus className="w-3 h-3 text-blush-400" />
-                              <span>
-                                {win.start}–{win.end}
+                        <>
+                          <div className="w-full h-1.5 bg-beige-200/70 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${prof.occupancyPct}%` }}
+                              className={cn(
+                                'h-full rounded-full transition-[width] duration-300',
+                                prof.isFull
+                                  ? 'bg-rose-500'
+                                  : prof.activeAppointments > 0
+                                    ? 'bg-amber-400'
+                                    : 'bg-emerald-400'
+                              )}
+                            />
+                          </div>
+
+                          {prof.isFull ? (
+                            <p className="text-[11px] text-rose-700 font-medium">
+                              Todos los horarios ocupados para este día.
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-ink-muted mr-1">
+                                Horarios libres:
                               </span>
-                            </button>
-                          ))}
-                        </div>
+                              {prof.freeWindows.map((win) => (
+                                <button
+                                  key={`${prof.professional}-${win.start}-${win.end}`}
+                                  type="button"
+                                  onClick={() =>
+                                    openAppointmentModal(
+                                      null,
+                                      filterDate,
+                                      win.start,
+                                      prof.professional
+                                    )
+                                  }
+                                  title={`Agendar con ${prof.professional} a las ${win.start} (${formatDurationCompact(win.minutes)} disponibles)`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-blush-50 border border-beige-200 hover:border-blush-300 text-[11px] font-semibold text-ink-primary hover:text-blush-400 transition-colors tabular-nums"
+                                >
+                                  <Plus className="w-3 h-3 text-blush-400" />
+                                  <span>
+                                    {win.start}–{win.end}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   ))}
                 </div>
               ) : selectedDaySummary.status === 'closed' ? (
                 <p className="text-xs text-ink-secondary">
-                  Este día está marcado como no laboral en la configuración del
-                  calendario. Igual podés agendar un turno especial o habilitar
-                  el día desde el botón de configuración del calendario.
+                  Este día está configurado como cerrado en el horario semanal
+                  del salón. Igual podés agendar un turno especial o habilitarlo
+                  desde <strong>Horarios</strong>.
                 </p>
               ) : null}
             </div>
@@ -513,9 +630,11 @@ export function AgendaView() {
                 <p className="text-sm text-ink-secondary">
                   {showAllDates
                     ? 'Probá cambiando los filtros seleccionados.'
-                    : 'Podés elegir un horario libre arriba o agendar un nuevo turno.'}
+                    : selectedDaySummary.isBlockedDay
+                      ? 'Este día está bloqueado para reservas online.'
+                      : 'Podés elegir un horario libre arriba o agendar un nuevo turno.'}
                 </p>
-                {!showAllDates ? (
+                {!showAllDates && !selectedDaySummary.isBlockedDay ? (
                   <div className="pt-1">
                     <Button
                       size="sm"
@@ -523,7 +642,7 @@ export function AgendaView() {
                         openAppointmentModal(
                           null,
                           filterDate,
-                          workingHours.startHour,
+                          selectedDaySummary.daySchedule.start,
                           effectiveProfessional !== 'Todos'
                             ? effectiveProfessional
                             : undefined
@@ -594,6 +713,37 @@ export function AgendaView() {
 
                     <div className="flex items-center flex-wrap gap-2 md:justify-end border-t md:border-t-0 pt-3 md:pt-0 border-beige-100">
                       {apt.status !== 'Completado' &&
+                      apt.status !== 'Cancelado' &&
+                      client?.phone ? (
+                        <a
+                          href={buildAppointmentWhatsAppUrl({
+                            clientName: client.name,
+                            phone: client.phone,
+                            serviceName: service?.name ?? 'tu servicio',
+                            professional: apt.professional,
+                            date: apt.date,
+                            time: apt.time,
+                            bookingCode: apt.bookingCode,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Enviar recordatorio por WhatsApp:\n${buildAppointmentReminderMessage({
+                            clientName: client.name,
+                            serviceName: service?.name ?? 'tu servicio',
+                            professional: apt.professional,
+                            date: apt.date,
+                            time: apt.time,
+                            bookingCode: apt.bookingCode,
+                          })}`}
+                          aria-label={`Enviar recordatorio por WhatsApp a ${client.name}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 text-xs font-semibold transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Recordar</span>
+                        </a>
+                      ) : null}
+
+                      {apt.status !== 'Completado' &&
                       apt.status !== 'Cancelado' ? (
                         <Button
                           size="sm"
@@ -649,6 +799,13 @@ export function AgendaView() {
           </div>
         </div>
       </div>
+
+      <ScheduleSettingsModal
+        open={settingsModal.open}
+        initialTab={settingsModal.tab}
+        defaultDate={filterDate}
+        onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

@@ -210,6 +210,60 @@ export const publicBookingLookupSchema = z.object({
 
 export const publicBookingCancelSchema = publicBookingLookupSchema;
 
+const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const dayScheduleSchema = z
+  .object({
+    enabled: z.boolean(),
+    start: z
+      .string()
+      .regex(hhmmRegex, 'Horario de apertura inválido (HH:mm)'),
+    end: z.string().regex(hhmmRegex, 'Horario de cierre inválido (HH:mm)'),
+  })
+  .refine((day) => !day.enabled || day.end > day.start, {
+    message: 'El horario de cierre debe ser posterior al de apertura',
+  });
+
+export const weeklyScheduleSchema = z
+  .object({
+    minSlotMinutes: z.coerce
+      .number()
+      .int()
+      .min(15, 'La duración mínima de turno es 15 minutos')
+      .max(180, 'La duración mínima no puede superar 180 minutos'),
+    days: z.object({
+      '0': dayScheduleSchema,
+      '1': dayScheduleSchema,
+      '2': dayScheduleSchema,
+      '3': dayScheduleSchema,
+      '4': dayScheduleSchema,
+      '5': dayScheduleSchema,
+      '6': dayScheduleSchema,
+    }),
+  })
+  .refine((s) => Object.values(s.days).some((day) => day.enabled), {
+    message: 'Debe quedar al menos un día laboral habilitado',
+  });
+
+export const blockedDateInputSchema = z.object({
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
+  professional: z
+    .string()
+    .trim()
+    .max(60, 'Profesional inválida')
+    .nullable()
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : null)),
+  reason: z
+    .string()
+    .trim()
+    .max(120, 'El motivo no puede superar 120 caracteres')
+    .optional()
+    .default(''),
+});
+
 export type LoginFormInput = z.infer<typeof loginInputSchema>;
 export type CreateUserFormInput = z.infer<typeof createUserInputSchema>;
 export type UpdateUserFormInput = z.infer<typeof updateUserInputSchema>;
@@ -231,3 +285,5 @@ export type PublicBookingRequestInput = z.infer<
 export type PublicBookingLookupInput = z.infer<
   typeof publicBookingLookupSchema
 >;
+export type WeeklyScheduleInput = z.infer<typeof weeklyScheduleSchema>;
+export type BlockedDateFormInput = z.infer<typeof blockedDateInputSchema>;

@@ -86,6 +86,43 @@ CREATE INDEX IF NOT EXISTS transactions_date_idx ON transactions (date);
 CREATE INDEX IF NOT EXISTS transactions_type_idx ON transactions (type);
 CREATE INDEX IF NOT EXISTS transactions_appointment_id_idx ON transactions (appointment_id);
 
+CREATE TABLE IF NOT EXISTS schedule_settings (
+  id TEXT PRIMARY KEY,
+  min_slot_minutes INTEGER NOT NULL DEFAULT 45
+    CHECK (min_slot_minutes >= 15 AND min_slot_minutes <= 180),
+  days JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS blocked_dates (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL CHECK (date ~ '^\d{4}-\d{2}-\d{2}$'),
+  professional TEXT,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS blocked_dates_date_idx ON blocked_dates (date);
+CREATE INDEX IF NOT EXISTS blocked_dates_date_professional_idx ON blocked_dates (date, professional);
+CREATE UNIQUE INDEX IF NOT EXISTS blocked_dates_unique_scope_idx
+  ON blocked_dates (date, COALESCE(LOWER(TRIM(professional)), '__salon__'));
+
+INSERT INTO schedule_settings (id, min_slot_minutes, days)
+VALUES (
+  'salon',
+  45,
+  '{
+    "0": {"enabled": false, "start": "09:00", "end": "15:00"},
+    "1": {"enabled": true, "start": "09:00", "end": "19:00"},
+    "2": {"enabled": true, "start": "09:00", "end": "19:00"},
+    "3": {"enabled": true, "start": "09:00", "end": "19:00"},
+    "4": {"enabled": true, "start": "09:00", "end": "19:00"},
+    "5": {"enabled": true, "start": "09:00", "end": "19:00"},
+    "6": {"enabled": true, "start": "09:00", "end": "19:00"}
+  }'::jsonb
+)
+ON CONFLICT (id) DO NOTHING;
+
 -- Seguridad: RLS habilitado y acceso revocado a roles públicos del Data API
 -- (la aplicación consulta PostgreSQL exclusivamente desde el servidor Next.js)
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
@@ -93,5 +130,15 @@ ALTER TABLE public.services ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.schedule_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.blocked_dates ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.users, public.services, public.clients, public.appointments, public.transactions FROM anon, authenticated;
+REVOKE ALL ON TABLE
+  public.users,
+  public.services,
+  public.clients,
+  public.appointments,
+  public.transactions,
+  public.schedule_settings,
+  public.blocked_dates
+FROM anon, authenticated;

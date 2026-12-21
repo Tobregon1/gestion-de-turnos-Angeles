@@ -87,6 +87,26 @@ export interface Transaction {
   appointmentId?: string | null;
 }
 
+export interface DaySchedule {
+  enabled: boolean;
+  start: string; // HH:mm
+  end: string; // HH:mm
+}
+
+export type WeekdayKey = '0' | '1' | '2' | '3' | '4' | '5' | '6';
+
+export interface WeeklyScheduleConfig {
+  minSlotMinutes: number;
+  days: Record<WeekdayKey, DaySchedule>;
+}
+
+export interface BlockedDate {
+  id: string;
+  date: string; // YYYY-MM-DD
+  professional: string | null; // null = todo el salón
+  reason: string;
+}
+
 export interface StudioSnapshot {
   professionals: string[];
   staff: StaffMember[];
@@ -95,6 +115,8 @@ export interface StudioSnapshot {
   clients: Client[];
   appointments: Appointment[];
   transactions: Transaction[];
+  schedule: WeeklyScheduleConfig;
+  blockedDates: BlockedDate[];
 }
 
 export interface CheckoutInput {
@@ -119,6 +141,8 @@ export interface PublicBookingCatalog {
   services: Service[];
   staff: StaffMember[];
   busySlots: BusySlot[];
+  schedule: WeeklyScheduleConfig;
+  blockedDates: BlockedDate[];
 }
 
 export type PublicBookingMode = ServiceCategory | 'Ambas';

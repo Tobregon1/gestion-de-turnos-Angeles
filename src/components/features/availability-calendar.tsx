@@ -3,33 +3,25 @@
 import {
   ChevronLeft,
   ChevronRight,
-  Clock,
-  RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   buildCalendarMonthCells,
   computeDayAvailability,
-  DEFAULT_WORKING_HOURS,
+  summarizeWeeklySchedule,
   type DayAvailabilityStatus,
   type DayAvailabilitySummary,
-  type WorkingHoursConfig,
 } from '@/lib/availability';
 import { cn } from '@/lib/cn';
 import { formatDateAR, getTodayISO } from '@/lib/formatters';
-import type { Appointment } from '@/types/studio';
+import type {
+  Appointment,
+  BlockedDate,
+  WeeklyScheduleConfig,
+} from '@/types/studio';
 
 const WEEKDAY_HEADERS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
-const WEEKDAY_OPTIONS = [
-  { day: 1, label: 'Lun' },
-  { day: 2, label: 'Mar' },
-  { day: 3, label: 'Mié' },
-  { day: 4, label: 'Jue' },
-  { day: 5, label: 'Vie' },
-  { day: 6, label: 'Sáb' },
-  { day: 0, label: 'Dom' },
-];
 
 const MONTH_NAMES = [
   'Enero',
@@ -51,6 +43,7 @@ const STATUS_LABELS: Record<DayAvailabilityStatus, string> = {
   partial: 'Con disponibilidad',
   full: 'Completo (sin cupos)',
   closed: 'Cerrado',
+  blocked: 'Bloqueado / Feriado',
 };
 
 interface AvailabilityCalendarProps {
@@ -59,8 +52,9 @@ interface AvailabilityCalendarProps {
   onSelectDate: (isoDate: string) => void;
   appointments: Appointment[];
   scopedProfessionals: string[];
-  workingHours: WorkingHoursConfig;
-  onChangeWorkingHours: (next: WorkingHoursConfig) => void;
+  schedule: WeeklyScheduleConfig;
+  blockedDates: BlockedDate[];
+  onOpenSettings: (tab?: 'hours' | 'blocks') => void;
   scopeDescription: string;
 }
 
@@ -79,15 +73,15 @@ export function AvailabilityCalendar({
   onSelectDate,
   appointments,
   scopedProfessionals,
-  workingHours,
-  onChangeWorkingHours,
+  schedule,
+  blockedDates,
+  onOpenSettings,
   scopeDescription,
 }: AvailabilityCalendarProps) {
   const today = getTodayISO();
   const initialYM = parseYearMonth(selectedDate || today);
   const [viewYear, setViewYear] = useState(initialYM.year);
   const [viewMonth, setViewMonth] = useState(initialYM.month);
-  const [configOpen, setConfigOpen] = useState(false);
 
   const cells = useMemo(
     () => buildCalendarMonthCells(viewYear, viewMonth),
@@ -113,6 +107,7 @@ export function AvailabilityCalendar({
     let availableDays = 0;
     let partialDays = 0;
     let fullDays = 0;
+    let blockedDays = 0;
 
     for (const cell of cells) {
       const dayApts = appointmentsByDate.get(cell.iso) ?? [];
@@ -120,7 +115,8 @@ export function AvailabilityCalendar({
         cell.iso,
         scopedProfessionals,
         dayApts,
-        workingHours
+        schedule,
+        blockedDates
       );
       map.set(cell.iso, summary);
 
@@ -128,14 +124,15 @@ export function AvailabilityCalendar({
         if (summary.status === 'available') availableDays++;
         else if (summary.status === 'partial') partialDays++;
         else if (summary.status === 'full') fullDays++;
+        else if (summary.status === 'blocked') blockedDays++;
       }
     }
 
     return {
       daySummaries: map,
-      monthStats: { availableDays, partialDays, fullDays },
+      monthStats: { availableDays, partialDays, fullDays, blockedDays },
     };
-  }, [cells, appointmentsByDate, scopedProfessionals, workingHours]);
+  }, [cells, appointmentsByDate, scopedProfessionals, schedule, blockedDates]);
 
   const handlePrevMonth = () => {
     if (viewMonth === 0) {
@@ -162,14 +159,7 @@ export function AvailabilityCalendar({
     onSelectDate(today);
   };
 
-  const handleToggleWorkingDay = (dayNumber: number) => {
-    const exists = workingHours.workingDays.includes(dayNumber);
-    const nextDays = exists
-      ? workingHours.workingDays.filter((d) => d !== dayNumber)
-      : [...workingHours.workingDays, dayNumber];
-    if (nextDays.length === 0) return;
-    onChangeWorkingHours({ ...workingHours, workingDays: nextDays });
-  };
+  const scheduleSummaryText = summarizeWeeklySchedule(schedule);
 
   return (
     <section
@@ -179,17 +169,16 @@ export function AvailabilityCalendar({
       {/* Cabecera del calendario */}
       <div className="px-5 py-4 border-b border-beige-100 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h3 className="font-serif text-lg font-semibold text-ink-primary leading-tight">
               {MONTH_NAMES[viewMonth]} {viewYear}
             </h3>
-            <p className="text-[11px] text-ink-secondary mt-0.5">
-              {scopeDescription} • {workingHours.startHour}–
-              {workingHours.endHour}
+            <p className="text-[11px] text-ink-secondary mt-0.5 truncate">
+              {scopeDescription} • {scheduleSummaryText}
             </p>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={handlePrevMonth}
@@ -215,25 +204,20 @@ export function AvailabilityCalendar({
             </button>
             <button
               type="button"
-              onClick={() => setConfigOpen((prev) => !prev)}
-              aria-expanded={configOpen}
-              aria-label="Configurar horario de atención"
-              title="Configurar horario y cupos"
-              className={cn(
-                'p-2 rounded-xl transition-colors ml-0.5',
-                configOpen
-                  ? 'bg-blush-50 text-blush-400'
-                  : 'text-ink-secondary hover:bg-beige-50 hover:text-ink-primary'
-              )}
+              onClick={() => onOpenSettings('hours')}
+              aria-label="Configurar horarios y días libres"
+              title="Configurar horarios, feriados y días libres"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-beige-50 hover:bg-blush-50 border border-beige-200 hover:border-blush-200 text-xs font-semibold text-ink-secondary hover:text-blush-400 transition-colors ml-0.5"
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Horarios</span>
             </button>
           </div>
         </div>
 
         {/* Resumen rápido del mes */}
-        <div className="grid grid-cols-3 gap-2">
-          <div className="px-2.5 py-2 rounded-2xl bg-emerald-50/70 border border-emerald-200/60 text-center">
+        <div className="grid grid-cols-4 gap-1.5">
+          <div className="px-2 py-2 rounded-2xl bg-emerald-50/70 border border-emerald-200/60 text-center">
             <span className="block font-serif text-base font-semibold text-emerald-700 tabular-nums leading-none">
               {monthStats.availableDays}
             </span>
@@ -241,7 +225,7 @@ export function AvailabilityCalendar({
               Libres
             </span>
           </div>
-          <div className="px-2.5 py-2 rounded-2xl bg-amber-50/80 border border-amber-200/70 text-center">
+          <div className="px-2 py-2 rounded-2xl bg-amber-50/80 border border-amber-200/70 text-center">
             <span className="block font-serif text-base font-semibold text-amber-800 tabular-nums leading-none">
               {monthStats.partialDays}
             </span>
@@ -249,7 +233,7 @@ export function AvailabilityCalendar({
               Con cupos
             </span>
           </div>
-          <div className="px-2.5 py-2 rounded-2xl bg-rose-50 border border-rose-200/80 text-center">
+          <div className="px-2 py-2 rounded-2xl bg-rose-50 border border-rose-200/80 text-center">
             <span className="block font-serif text-base font-semibold text-rose-700 tabular-nums leading-none">
               {monthStats.fullDays}
             </span>
@@ -257,130 +241,21 @@ export function AvailabilityCalendar({
               Completos
             </span>
           </div>
+          <button
+            type="button"
+            onClick={() => onOpenSettings('blocks')}
+            title="Gestionar feriados y días libres"
+            className="px-2 py-2 rounded-2xl bg-slate-100/80 hover:bg-slate-200/70 border border-slate-200/90 text-center transition-colors"
+          >
+            <span className="block font-serif text-base font-semibold text-slate-700 tabular-nums leading-none">
+              {monthStats.blockedDays}
+            </span>
+            <span className="block text-[10px] font-medium text-slate-600 mt-1">
+              Feriados
+            </span>
+          </button>
         </div>
       </div>
-
-      {/* Configuración rápida de horario laboral */}
-      {configOpen ? (
-        <div className="px-5 py-4 bg-beige-50/80 border-b border-beige-100 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-blush-400" />
-              Horario de atención
-            </span>
-            <button
-              type="button"
-              onClick={() => onChangeWorkingHours(DEFAULT_WORKING_HOURS)}
-              className="text-[11px] font-medium text-ink-muted hover:text-ink-primary flex items-center gap-1 transition-colors"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Restaurar
-            </button>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label
-                htmlFor="cal-start"
-                className="block text-[10px] font-semibold uppercase text-ink-muted mb-1"
-              >
-                Apertura
-              </label>
-              <input
-                id="cal-start"
-                type="time"
-                value={workingHours.startHour}
-                onChange={(e) => {
-                  if (e.target.value && e.target.value < workingHours.endHour) {
-                    onChangeWorkingHours({
-                      ...workingHours,
-                      startHour: e.target.value,
-                    });
-                  }
-                }}
-                className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="cal-end"
-                className="block text-[10px] font-semibold uppercase text-ink-muted mb-1"
-              >
-                Cierre
-              </label>
-              <input
-                id="cal-end"
-                type="time"
-                value={workingHours.endHour}
-                onChange={(e) => {
-                  if (
-                    e.target.value &&
-                    e.target.value > workingHours.startHour
-                  ) {
-                    onChangeWorkingHours({
-                      ...workingHours,
-                      endHour: e.target.value,
-                    });
-                  }
-                }}
-                className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="cal-slot"
-                className="block text-[10px] font-semibold uppercase text-ink-muted mb-1"
-              >
-                Turno mín.
-              </label>
-              <select
-                id="cal-slot"
-                value={workingHours.minSlotMinutes}
-                onChange={(e) =>
-                  onChangeWorkingHours({
-                    ...workingHours,
-                    minSlotMinutes: Number(e.target.value),
-                  })
-                }
-                className="w-full px-2 py-1.5 rounded-xl bg-white border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
-              >
-                <option value={30}>30 min</option>
-                <option value={45}>45 min</option>
-                <option value={60}>60 min</option>
-                <option value={90}>90 min</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <span className="block text-[10px] font-semibold uppercase text-ink-muted mb-1.5">
-              Días laborales
-            </span>
-            <div className="grid grid-cols-7 gap-1">
-              {WEEKDAY_OPTIONS.map(({ day, label }) => {
-                const active = workingHours.workingDays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() => handleToggleWorkingDay(day)}
-                    className={cn(
-                      'py-1 rounded-xl text-[11px] font-semibold border transition-colors',
-                      active
-                        ? 'bg-blush-50 border-blush-300 text-blush-400'
-                        : 'bg-white border-beige-200 text-ink-muted hover:text-ink-primary'
-                    )}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {/* Grilla mensual */}
       <div className="p-4">
@@ -404,30 +279,52 @@ export function AvailabilityCalendar({
             const isToday = cell.iso === today;
             const activeCount = summary?.activeAppointments ?? 0;
             const occupancyPct = summary?.occupancyPct ?? 0;
+            const hasPartialBlock =
+              status === 'partial' && (summary?.dayBlocks.length ?? 0) > 0;
 
             const statusClasses =
-              status === 'full'
-                ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100/80'
-                : status === 'partial'
-                  ? 'bg-amber-50/75 border-amber-200/90 text-ink-primary hover:bg-amber-50'
-                  : status === 'available'
-                    ? 'bg-emerald-50/45 border-emerald-200/60 text-ink-primary hover:bg-emerald-50/90'
-                    : 'bg-beige-50/60 border-transparent text-ink-muted hover:bg-beige-100/70';
+              status === 'blocked'
+                ? 'bg-slate-100/90 border-slate-300/90 text-slate-700 hover:bg-slate-200/70'
+                : status === 'full'
+                  ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100/80'
+                  : status === 'partial'
+                    ? 'bg-amber-50/75 border-amber-200/90 text-ink-primary hover:bg-amber-50'
+                    : status === 'available'
+                      ? 'bg-emerald-50/45 border-emerald-200/60 text-ink-primary hover:bg-emerald-50/90'
+                      : 'bg-beige-50/60 border-transparent text-ink-muted hover:bg-beige-100/70';
 
             const dotClasses =
-              status === 'full'
-                ? 'bg-rose-500'
-                : status === 'partial'
-                  ? 'bg-amber-400'
-                  : status === 'available'
-                    ? 'bg-emerald-400'
-                    : 'bg-beige-300';
+              status === 'blocked'
+                ? 'bg-slate-500'
+                : status === 'full'
+                  ? 'bg-rose-500'
+                  : status === 'partial'
+                    ? 'bg-amber-400'
+                    : status === 'available'
+                      ? 'bg-emerald-400'
+                      : 'bg-beige-300';
+
+            const blockSummaryText =
+              summary && summary.dayBlocks.length > 0
+                ? summary.dayBlocks
+                    .map(
+                      (b) =>
+                        `${b.professional ?? 'Salón'}${b.reason ? `: ${b.reason}` : ''}`
+                    )
+                    .join(' · ')
+                : '';
 
             const tooltip = `${formatDateAR(cell.iso)} — ${STATUS_LABELS[status]}${
+              blockSummaryText ? ` (${blockSummaryText})` : ''
+            }${
               activeCount > 0
                 ? ` · ${activeCount} ${activeCount === 1 ? 'turno' : 'turnos'} (${occupancyPct}%)`
                 : ''
             }`;
+
+            const blockedCellLabel = summary?.salonBlock
+              ? 'Feriado'
+              : 'Franco';
 
             return (
               <button
@@ -467,14 +364,22 @@ export function AvailabilityCalendar({
                   />
                 </div>
 
-                {status === 'full' ? (
+                {status === 'blocked' ? (
+                  <span className="text-[9px] font-bold uppercase tracking-tight text-slate-600 leading-none truncate max-w-full">
+                    {blockedCellLabel}
+                  </span>
+                ) : status === 'full' ? (
                   <span className="text-[9px] font-bold uppercase tracking-tight text-rose-700 leading-none">
                     Lleno
                   </span>
                 ) : status === 'partial' ? (
                   <div className="w-full space-y-1">
-                    <span className="block text-[9px] font-semibold text-amber-800 tabular-nums leading-none">
-                      {activeCount} {activeCount === 1 ? 'turno' : 'turnos'}
+                    <span className="block text-[9px] font-semibold text-amber-800 tabular-nums leading-none truncate">
+                      {activeCount > 0
+                        ? `${activeCount} ${activeCount === 1 ? 'turno' : 'turnos'}`
+                        : hasPartialBlock
+                          ? 'Parcial'
+                          : 'Cupos'}
                     </span>
                     <div className="w-full h-1 bg-amber-200/70 rounded-full overflow-hidden">
                       <div
@@ -502,7 +407,7 @@ export function AvailabilityCalendar({
       <div className="px-5 py-3.5 bg-beige-50/60 border-t border-beige-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary">
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-          Disponible
+          Libre
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
@@ -511,6 +416,10 @@ export function AvailabilityCalendar({
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
           Completo
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-slate-500" />
+          Feriado/Franco
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-beige-300" />

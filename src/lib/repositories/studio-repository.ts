@@ -1,14 +1,17 @@
 import { hashLocalPassword, verifyLocalPassword } from '@/lib/auth-local';
+import { normalizeWeeklySchedule } from '@/lib/availability';
 import { BRAND } from '@/lib/brand';
 import { generateId, getTodayISO } from '@/lib/formatters';
 import {
   canAccessRubro,
+  canManageBlockedDate,
   filterSnapshotForUser,
   isAdmin,
 } from '@/lib/permissions';
 import { DEFAULT_USER_ACCOUNTS, getSeedData } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
+  BlockedDateFormInput,
   CheckoutFormInput,
   ClientFormInput,
   CreateUserFormInput,
@@ -16,10 +19,12 @@ import type {
   ServiceFormInput,
   TransactionFormInput,
   UpdateUserFormInput,
+  WeeklyScheduleInput,
 } from '@/lib/validators';
 import type {
   Appointment,
   AppointmentStatus,
+  BlockedDate,
   CheckoutResult,
   Client,
   Service,
@@ -29,6 +34,7 @@ import type {
   StudioUser,
   Transaction,
   TransactionCategory,
+  WeeklyScheduleConfig,
 } from '@/types/studio';
 
 const STORAGE_KEY = BRAND.storageKey;
@@ -73,6 +79,9 @@ export interface StudioRepository {
   deleteClient(id: string): Promise<void>;
   createTransaction(input: TransactionFormInput): Promise<Transaction>;
   deleteTransaction(id: string): Promise<void>;
+  updateSchedule(input: WeeklyScheduleInput): Promise<WeeklyScheduleConfig>;
+  createBlockedDate(input: BlockedDateFormInput): Promise<BlockedDate>;
+  deleteBlockedDate(id: string): Promise<void>;
 }
 
 function toPublicUser(user: LocalStoredUser): StudioUser {
@@ -242,6 +251,10 @@ function hydrateLocalUsersIntoSnapshot(
     staff,
     professionals:
       professionals.length > 0 ? professionals : snapshot.professionals ?? [],
+    schedule: normalizeWeeklySchedule(snapshot.schedule),
+    blockedDates: Array.isArray(snapshot.blockedDates)
+      ? snapshot.blockedDates
+      : [],
   };
 }
 
@@ -254,6 +267,8 @@ function writeLocalSnapshot(snapshot: StudioSnapshot): void {
       clients: snapshot.clients,
       appointments: snapshot.appointments,
       transactions: snapshot.transactions,
+      schedule: normalizeWeeklySchedule(snapshot.schedule),
+      blockedDates: snapshot.blockedDates ?? [],
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
   } catch {
@@ -685,6 +700,78 @@ function createLocalStudioRepository(): StudioRepository {
       data.transactions = data.transactions.filter((tx) => tx.id !== id);
       writeLocalSnapshot(data);
     },
+
+    async updateSchedule(input) {
+      requireLocalAdmin();
+      const data = readRawLocalSnapshot();
+      const normalized = normalizeWeeklySchedule(input);
+      data.schedule = normalized;
+      writeLocalSnapshot(data);
+      return normalized;
+    },
+
+    async createBlockedDate(input) {
+      const user = requireLocalUser();
+      let targetProfessional = input.professional?.trim() || null;
+
+      if (!isAdmin(user)) {
+        if (
+          !targetProfessional ||
+          targetProfessional.toLowerCase() !==
+            user.displayName.trim().toLowerCase()
+        ) {
+          throw new Error(
+            'Solo las administradoras pueden bloquear todo el salón o días de otras profesionales.'
+          );
+        }
+        targetProfessional = user.displayName;
+      }
+
+      const data = readRawLocalSnapshot();
+      const existing = (data.blockedDates ?? []).find((b) => {
+        if (b.date !== input.date) return false;
+        if (!targetProfessional) return !b.professional;
+        return (
+          Boolean(b.professional) &&
+          b.professional!.trim().toLowerCase() ===
+            targetProfessional.toLowerCase()
+        );
+      });
+
+      if (existing) {
+        throw new Error(
+          targetProfessional
+            ? `${targetProfessional} ya tiene ese día marcado como libre/bloqueado.`
+            : 'Ese día ya está bloqueado para todo el salón.'
+        );
+      }
+
+      const created: BlockedDate = {
+        id: generateId('blk'),
+        date: input.date,
+        professional: targetProfessional,
+        reason: (input.reason ?? '').trim(),
+      };
+      data.blockedDates = [...(data.blockedDates ?? []), created].toSorted(
+        (a, b) => a.date.localeCompare(b.date)
+      );
+      writeLocalSnapshot(data);
+      return created;
+    },
+
+    async deleteBlockedDate(id) {
+      const user = requireLocalUser();
+      const data = readRawLocalSnapshot();
+      const existing = (data.blockedDates ?? []).find((b) => b.id === id);
+      if (!existing) return;
+      if (!canManageBlockedDate(user, existing)) {
+        throw new Error(
+          'No tenés permisos para eliminar este bloqueo de fecha.'
+        );
+      }
+      data.blockedDates = (data.blockedDates ?? []).filter((b) => b.id !== id);
+      writeLocalSnapshot(data);
+    },
   };
 }
 
@@ -868,6 +955,34 @@ function createApiStudioRepository(): StudioRepository {
 
     async deleteTransaction(id) {
       await apiRequest(`/api/transactions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    },
+
+    async updateSchedule(input) {
+      const res = await apiRequest<{ data: WeeklyScheduleConfig }>(
+        '/api/schedule',
+        {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        }
+      );
+      return res.data;
+    },
+
+    async createBlockedDate(input) {
+      const res = await apiRequest<{ data: BlockedDate }>(
+        '/api/blocked-dates',
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        }
+      );
+      return res.data;
+    },
+
+    async deleteBlockedDate(id) {
+      await apiRequest(`/api/blocked-dates/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
     },

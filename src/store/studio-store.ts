@@ -2,12 +2,18 @@
 
 import { toast } from 'sonner';
 import { create } from 'zustand';
+import {
+  cloneWeeklySchedule,
+  DEFAULT_WEEKLY_SCHEDULE,
+  normalizeWeeklySchedule,
+} from '@/lib/availability';
 import { formatARS } from '@/lib/formatters';
 import { canViewFinances } from '@/lib/permissions';
 import { getStudioRepository } from '@/lib/repositories/studio-repository';
 import { DEFAULT_PROFESSIONALS, DEFAULT_STAFF } from '@/lib/seed-data';
 import type {
   AppointmentFormInput,
+  BlockedDateFormInput,
   CheckoutFormInput,
   ClientFormInput,
   CreateUserFormInput,
@@ -15,10 +21,12 @@ import type {
   ServiceFormInput,
   TransactionFormInput,
   UpdateUserFormInput,
+  WeeklyScheduleInput,
 } from '@/lib/validators';
 import type {
   Appointment,
   AppointmentStatus,
+  BlockedDate,
   Client,
   Service,
   StaffMember,
@@ -26,6 +34,7 @@ import type {
   StudioSnapshot,
   StudioUser,
   Transaction,
+  WeeklyScheduleConfig,
 } from '@/types/studio';
 
 interface ConfirmDialogState {
@@ -65,6 +74,8 @@ interface StudioState {
   clients: Client[];
   appointments: Appointment[];
   transactions: Transaction[];
+  schedule: WeeklyScheduleConfig;
+  blockedDates: BlockedDate[];
 
   // Modales compartidos
   appointmentModal: {
@@ -140,10 +151,15 @@ interface StudioState {
     input: ClientFormInput,
     editingId?: string | null
   ) => Promise<boolean>;
+  createClientInline: (input: ClientFormInput) => Promise<Client | null>;
   deleteClient: (id: string) => Promise<void>;
 
   createTransaction: (input: TransactionFormInput) => Promise<boolean>;
   deleteTransaction: (id: string) => Promise<void>;
+
+  saveSchedule: (input: WeeklyScheduleInput) => Promise<boolean>;
+  createBlockedDate: (input: BlockedDateFormInput) => Promise<boolean>;
+  deleteBlockedDate: (id: string) => Promise<void>;
 
   // Control de modales
   openAppointmentModal: (
@@ -187,6 +203,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   clients: [],
   appointments: [],
   transactions: [],
+  schedule: cloneWeeklySchedule(DEFAULT_WEEKLY_SCHEDULE),
+  blockedDates: [],
 
   appointmentModal: { open: false, editingId: null },
   checkoutModal: { open: false, appointmentId: null },
@@ -212,6 +230,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           clients: initialData.clients,
           appointments: initialData.appointments,
           transactions: initialData.transactions,
+          schedule: normalizeWeeklySchedule(initialData.schedule),
+          blockedDates: initialData.blockedDates ?? [],
           hydrated: true,
           loading: false,
           error: null,
@@ -254,6 +274,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         clients: snapshot.clients,
         appointments: snapshot.appointments,
         transactions: snapshot.transactions,
+        schedule: normalizeWeeklySchedule(snapshot.schedule),
+        blockedDates: snapshot.blockedDates ?? [],
         hydrated: true,
         loading: false,
       });
@@ -286,6 +308,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         clients: snapshot.clients,
         appointments: snapshot.appointments,
         transactions: snapshot.transactions,
+        schedule: normalizeWeeklySchedule(snapshot.schedule),
+        blockedDates: snapshot.blockedDates ?? [],
       });
       if (!options?.silent) {
         toast.success('Agenda actualizada');
@@ -316,6 +340,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         clients: snapshot.clients,
         appointments: snapshot.appointments,
         transactions: snapshot.transactions,
+        schedule: normalizeWeeklySchedule(snapshot.schedule),
+        blockedDates: snapshot.blockedDates ?? [],
         hydrated: true,
         loading: false,
         error: null,
@@ -346,6 +372,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       clients: [],
       appointments: [],
       transactions: [],
+      schedule: cloneWeeklySchedule(DEFAULT_WEEKLY_SCHEDULE),
+      blockedDates: [],
       appointmentModal: { open: false, editingId: null },
       checkoutModal: { open: false, appointmentId: null },
       serviceModal: { open: false, editingId: null },
@@ -624,6 +652,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  createClientInline: async (input) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      const created = await repo.createClient(input);
+      set((state) => ({
+        clients: [created, ...state.clients],
+      }));
+      toast.success(`Clienta "${created.name}" registrada`);
+      return created;
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Error al registrar la clienta'
+      );
+      return null;
+    }
+  },
+
   deleteClient: async (id) => {
     const repo = getStudioRepository(get().storageMode);
     try {
@@ -674,6 +719,65 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         error instanceof Error
           ? error.message
           : 'No se pudo eliminar el movimiento'
+      );
+    }
+  },
+
+  saveSchedule: async (input) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      const saved = await repo.updateSchedule(input);
+      set({ schedule: normalizeWeeklySchedule(saved) });
+      toast.success('Horarios de atención guardados');
+      return true;
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'No se pudieron guardar los horarios'
+      );
+      return false;
+    }
+  },
+
+  createBlockedDate: async (input) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      const created = await repo.createBlockedDate(input);
+      set((state) => ({
+        blockedDates: [...state.blockedDates, created].toSorted((a, b) =>
+          a.date.localeCompare(b.date)
+        ),
+      }));
+      toast.success(
+        created.professional
+          ? `Día libre guardado para ${created.professional}`
+          : 'Día feriado / cerrado guardado para todo el salón'
+      );
+      return true;
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo bloquear la fecha'
+      );
+      return false;
+    }
+  },
+
+  deleteBlockedDate: async (id) => {
+    const repo = getStudioRepository(get().storageMode);
+    try {
+      await repo.deleteBlockedDate(id);
+      set((state) => ({
+        blockedDates: state.blockedDates.filter((b) => b.id !== id),
+      }));
+      toast.success('Bloqueo eliminado');
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo eliminar el bloqueo'
       );
     }
   },

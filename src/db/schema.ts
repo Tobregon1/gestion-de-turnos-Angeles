@@ -4,11 +4,13 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+import type { DaySchedule, WeekdayKey } from '@/types/studio';
 
 export const users = pgTable(
   'users',
@@ -126,5 +128,43 @@ export const transactions = pgTable(
     index('transactions_date_idx').on(table.date),
     index('transactions_type_idx').on(table.type),
     index('transactions_appointment_id_idx').on(table.appointmentId),
+  ]
+);
+
+export const scheduleSettings = pgTable(
+  'schedule_settings',
+  {
+    id: text('id').primaryKey(),
+    minSlotMinutes: integer('min_slot_minutes').notNull().default(45),
+    days: jsonb('days').$type<Record<WeekdayKey, DaySchedule>>().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'schedule_settings_min_slot_check',
+      sql`${table.minSlotMinutes} >= 15 AND ${table.minSlotMinutes} <= 180`
+    ),
+  ]
+);
+
+export const blockedDates = pgTable(
+  'blocked_dates',
+  {
+    id: text('id').primaryKey(),
+    date: text('date').notNull(), // YYYY-MM-DD
+    professional: text('professional'), // null = todo el salón
+    reason: text('reason').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('blocked_dates_date_idx').on(table.date),
+    index('blocked_dates_date_professional_idx').on(
+      table.date,
+      table.professional
+    ),
   ]
 );

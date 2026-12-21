@@ -1,8 +1,10 @@
 import {
   generateBookingCode,
   intervalsOverlap,
+  normalizeWeeklySchedule,
   phonesMatch,
   timeToMinutes,
+  validateSlotAgainstSchedule,
 } from '@/lib/availability';
 import { BRAND } from '@/lib/brand';
 import { generateId, getTodayISO } from '@/lib/formatters';
@@ -54,6 +56,8 @@ function writeLocalData(data: StudioSnapshot): void {
         clients: data.clients,
         appointments: data.appointments,
         transactions: data.transactions,
+        schedule: normalizeWeeklySchedule(data.schedule),
+        blockedDates: data.blockedDates ?? [],
       })
     );
   } catch {
@@ -178,10 +182,16 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
           duration: apt.duration,
           professional: apt.professional,
         }));
+      const schedule = normalizeWeeklySchedule(data.schedule);
+      const blockedDates = (data.blockedDates ?? []).filter(
+        (b) => b.date >= today
+      );
       return {
         services: data.services,
         staff,
         busySlots,
+        schedule,
+        blockedDates,
       };
     },
 
@@ -204,6 +214,8 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
 
       const data = readLocalData();
       const staff = readLocalStaff();
+      const schedule = normalizeWeeklySchedule(data.schedule);
+      const blockedDates = data.blockedDates ?? [];
 
       const resolvedItems = rawItems
         .map((item) => {
@@ -224,6 +236,18 @@ export function getPublicBookingClient(mode: StorageMode): PublicBookingClient {
             throw new Error(
               `La profesional seleccionada no está disponible para ${service.category}.`
             );
+          }
+
+          const scheduleCheck = validateSlotAgainstSchedule({
+            dateISO: input.date,
+            time: item.time,
+            duration: service.duration,
+            professional: matchedProf.displayName,
+            schedule,
+            blockedDates,
+          });
+          if (!scheduleCheck.ok) {
+            throw new Error(scheduleCheck.reason);
           }
 
           return {

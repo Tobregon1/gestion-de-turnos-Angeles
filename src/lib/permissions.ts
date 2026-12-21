@@ -1,5 +1,6 @@
 import type {
   Appointment,
+  BlockedDate,
   Service,
   ServiceCategory,
   StaffMember,
@@ -132,6 +133,25 @@ export function canDeleteClient(
   return isAdmin(user);
 }
 
+export function canEditSalonSchedule(
+  user: Pick<StudioUser, 'role'> | null | undefined
+): boolean {
+  return isAdmin(user);
+}
+
+export function canManageBlockedDate(
+  user: Pick<StudioUser, 'role' | 'displayName'> | null | undefined,
+  block: Pick<BlockedDate, 'professional'>
+): boolean {
+  if (!user) return false;
+  if (isAdmin(user)) return true;
+  return (
+    Boolean(block.professional) &&
+    block.professional!.trim().toLowerCase() ===
+      user.displayName.trim().toLowerCase()
+  );
+}
+
 export function canAccessService(
   user: Pick<StudioUser, 'role'> | null | undefined,
   service: Pick<Service, 'category'>
@@ -240,6 +260,16 @@ export function filterSnapshotForUser(
       getRoleRubros(member.role).some((r) => allowedRubros.includes(r))
   );
   const professionals = staff.map((m) => m.displayName);
+  const allowedProfLower = new Set(
+    professionals.map((name) => name.trim().toLowerCase())
+  );
+  allowedProfLower.add(user.displayName.trim().toLowerCase());
+
+  const blockedDates = (snapshot.blockedDates ?? []).filter(
+    (b) =>
+      !b.professional ||
+      allowedProfLower.has(b.professional.trim().toLowerCase())
+  );
 
   return {
     professionals,
@@ -248,5 +278,7 @@ export function filterSnapshotForUser(
     clients: snapshot.clients,
     appointments,
     transactions: [],
+    schedule: snapshot.schedule,
+    blockedDates,
   };
 }

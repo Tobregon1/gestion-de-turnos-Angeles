@@ -7,6 +7,7 @@ import {
   CalendarOff,
   Check,
   Heart,
+  MessageCircle,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -22,7 +23,13 @@ import {
   WebBookingBadge,
 } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
-import { formatARS, getOffsetDateISO, getTodayISO } from '@/lib/formatters';
+import {
+  buildAppointmentReminderMessage,
+  buildAppointmentWhatsAppUrl,
+  formatARS,
+  getOffsetDateISO,
+  getTodayISO,
+} from '@/lib/formatters';
 import {
   canAccessAppointment,
   canAccessService,
@@ -317,8 +324,37 @@ export function DashboardView() {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-3">
+                    <div className="flex items-center justify-between sm:justify-end gap-2.5">
                       <StatusBadge status={apt.status} />
+                      {apt.status !== 'Completado' &&
+                      apt.status !== 'Cancelado' &&
+                      client?.phone ? (
+                        <a
+                          href={buildAppointmentWhatsAppUrl({
+                            clientName: client.name,
+                            phone: client.phone,
+                            serviceName: service?.name ?? 'tu servicio',
+                            professional: apt.professional,
+                            date: apt.date,
+                            time: apt.time,
+                            bookingCode: apt.bookingCode,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Recordatorio WhatsApp:\n${buildAppointmentReminderMessage({
+                            clientName: client.name,
+                            serviceName: service?.name ?? 'tu servicio',
+                            professional: apt.professional,
+                            date: apt.date,
+                            time: apt.time,
+                            bookingCode: apt.bookingCode,
+                          })}`}
+                          aria-label={`Enviar recordatorio por WhatsApp a ${client.name}`}
+                          className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 transition-colors"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                        </a>
+                      ) : null}
                       {apt.status !== 'Completado' &&
                       apt.status !== 'Cancelado' ? (
                         <Button

@@ -2,6 +2,7 @@
 
 import { X } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '@/lib/cn';
 
 interface ModalProps {
@@ -42,14 +43,14 @@ export function Modal({
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label={title ?? 'Diálogo'}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink-primary/40 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-ink-primary/45 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -58,16 +59,16 @@ export function Modal({
     >
       <div
         className={cn(
-          'modal-reveal bg-white rounded-3xl shadow-card border border-beige-100 w-full max-h-[92vh] overflow-y-auto',
+          'modal-reveal bg-white rounded-3xl shadow-card border border-beige-100 w-full max-h-[90vh] flex flex-col overflow-hidden',
           maxWidthClass
         )}
       >
         {headerSlot ? (
-          headerSlot
+          <div className="shrink-0">{headerSlot}</div>
         ) : title ? (
-          <div className="px-6 py-5 border-b border-beige-100 flex items-center justify-between sticky top-0 bg-white z-10">
-            <div>
-              <h3 className="font-serif text-xl font-semibold text-ink-primary">
+          <div className="shrink-0 px-6 py-4 sm:py-5 border-b border-beige-100 flex items-center justify-between gap-4 bg-white">
+            <div className="min-w-0">
+              <h3 className="font-serif text-lg sm:text-xl font-semibold text-ink-primary leading-tight">
                 {title}
               </h3>
               {subtitle ? (
@@ -78,15 +79,16 @@ export function Modal({
               type="button"
               onClick={onClose}
               aria-label="Cerrar"
-              className="p-2 rounded-xl text-ink-secondary hover:bg-beige-50 transition-colors"
+              className="p-2 rounded-xl text-ink-secondary hover:bg-beige-50 hover:text-ink-primary transition-colors shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         ) : null}
 
-        {children}
+        <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

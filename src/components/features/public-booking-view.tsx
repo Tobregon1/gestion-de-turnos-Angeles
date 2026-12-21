@@ -26,11 +26,13 @@ import {
   buildCalendarMonthCells,
   computeComboDayAvailability,
   computePublicDayStatus,
-  DEFAULT_WORKING_HOURS,
   filterNonOverlappingTimes,
   generateBookableStartTimes,
+  getDayScheduleForDate,
   minutesToTime,
+  normalizeWeeklySchedule,
   pickRecommendedSecondTime,
+  summarizeWeeklySchedule,
   timeToMinutes,
   type PublicDayStatus,
 } from '@/lib/availability';
@@ -114,7 +116,14 @@ export function PublicBookingView({
   );
   const [loadingCatalog, setLoadingCatalog] = useState(!initialCatalog);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const workingHours = DEFAULT_WORKING_HOURS;
+  const schedule = useMemo(
+    () => normalizeWeeklySchedule(catalog?.schedule),
+    [catalog]
+  );
+  const blockedDates = useMemo(
+    () => catalog?.blockedDates ?? [],
+    [catalog]
+  );
 
   // Modo elegido: Manicura, Peluquería o Ambas
   const [bookingMode, setBookingMode] = useState<PublicBookingMode>(
@@ -256,7 +265,14 @@ export function PublicBookingView({
 
   // Calcula disponibilidad mensual según modo (Manicura, Peluquería o Ambas)
   const dayAvailabilityMap = useMemo(() => {
-    const map = new Map<string, { status: PublicDayStatus; slotsCount: number }>();
+    const map = new Map<
+      string,
+      {
+        status: PublicDayStatus;
+        slotsCount: number;
+        blockReason?: string | null;
+      }
+    >();
     if (!catalog) return map;
     const nowInfo = getNowInfo();
 
@@ -281,12 +297,14 @@ export function PublicBookingView({
             duration: activePeluqueriaService.duration,
           },
           catalog.busySlots,
-          workingHours,
+          schedule,
+          blockedDates,
           nowInfo
         );
         map.set(cell.iso, {
           status: combo.status,
           slotsCount: combo.slotsCount,
+          blockReason: combo.blockReason,
         });
       }
       return map;
@@ -309,7 +327,8 @@ export function PublicBookingView({
           singleProf,
           singleService.duration,
           catalog.busySlots,
-          workingHours,
+          schedule,
+          blockedDates,
           nowInfo
         )
       );
@@ -323,7 +342,8 @@ export function PublicBookingView({
     activeManicuraProf,
     activePeluqueriaProf,
     calendarCells,
-    workingHours,
+    schedule,
+    blockedDates,
   ]);
 
   // Selecciona automáticamente el primer día disponible si todavía no eligió uno válido
@@ -372,7 +392,8 @@ export function PublicBookingView({
           duration: activePeluqueriaService.duration,
         },
         catalog.busySlots,
-        workingHours,
+        schedule,
+        blockedDates,
         nowInfo
       );
       return {
@@ -391,7 +412,8 @@ export function PublicBookingView({
           activeManicuraProf,
           activeManicuraService.duration,
           catalog.busySlots,
-          workingHours,
+          schedule,
+          blockedDates,
           nowInfo
         ),
         peluqueriaAllTimes: [],
@@ -408,7 +430,8 @@ export function PublicBookingView({
         activePeluqueriaProf,
         activePeluqueriaService.duration,
         catalog.busySlots,
-        workingHours,
+        schedule,
+        blockedDates,
         nowInfo
       ),
     };
@@ -420,7 +443,8 @@ export function PublicBookingView({
     activePeluqueriaService,
     activeManicuraProf,
     activePeluqueriaProf,
-    workingHours,
+    schedule,
+    blockedDates,
   ]);
 
   const effectiveManicuraTime = daySlots.manicuraTimes.includes(manicuraTime)
@@ -1326,9 +1350,11 @@ export function PublicBookingView({
                                 ? `${formatDateAR(cell.iso)} — Disponible`
                                 : status === 'full'
                                   ? `${formatDateAR(cell.iso)} — Sin cupos`
-                                  : status === 'closed'
-                                    ? `${formatDateAR(cell.iso)} — Cerrado`
-                                    : formatDateAR(cell.iso)
+                                  : status === 'blocked'
+                                    ? `${formatDateAR(cell.iso)} — ${info?.blockReason || 'No disponible'}`
+                                    : status === 'closed'
+                                      ? `${formatDateAR(cell.iso)} — Cerrado`
+                                      : formatDateAR(cell.iso)
                             }
                             className={cn(
                               'h-11 rounded-xl border flex flex-col items-center justify-center text-xs font-semibold transition-all tabular-nums',
@@ -1340,6 +1366,9 @@ export function PublicBookingView({
                               cell.inCurrentMonth &&
                                 status === 'full' &&
                                 'bg-rose-50 border-rose-200 text-rose-500 cursor-not-allowed',
+                              cell.inCurrentMonth &&
+                                status === 'blocked' &&
+                                'bg-slate-100/90 border-slate-200 text-slate-400 cursor-not-allowed',
                               cell.inCurrentMonth &&
                                 (status === 'closed' || status === 'past') &&
                                 'bg-beige-100/50 border-transparent text-ink-muted/60 cursor-not-allowed',
@@ -1359,6 +1388,10 @@ export function PublicBookingView({
                               <span className="text-[8px] font-bold uppercase leading-none mt-0.5">
                                 Lleno
                               </span>
+                            ) : cell.inCurrentMonth && status === 'blocked' ? (
+                              <span className="text-[8px] font-bold uppercase leading-none mt-0.5 text-slate-400">
+                                Cerr.
+                              </span>
                             ) : null}
                           </button>
                         );
@@ -1375,8 +1408,8 @@ export function PublicBookingView({
                         Sin cupos
                       </span>
                       <span className="inline-flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-beige-300" />
-                        Cerrado
+                        <span className="w-2 h-2 rounded-full bg-slate-400" />
+                        Cerrado / Feriado
                       </span>
                     </div>
                   </div>
@@ -1394,8 +1427,18 @@ export function PublicBookingView({
                             : 'Seleccioná un día disponible'}
                         </p>
                       </div>
-                      <span className="text-[11px] text-ink-muted">
-                        {workingHours.startHour}–{workingHours.endHour}
+                      <span className="text-[11px] text-ink-muted tabular-nums">
+                        {effectiveDate
+                          ? (() => {
+                              const ds = getDayScheduleForDate(
+                                effectiveDate,
+                                schedule
+                              );
+                              return ds.enabled
+                                ? `${ds.start}–${ds.end} hs`
+                                : 'Cerrado';
+                            })()
+                          : summarizeWeeklySchedule(schedule)}
                       </span>
                     </div>
 

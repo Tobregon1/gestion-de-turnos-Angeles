@@ -1,14 +1,23 @@
 'use client';
 
-import { ArrowLeft, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  FileSpreadsheet,
+  Plus,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import {
   CategoryBadge,
   TransactionCategoryBadge,
 } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
-import { formatARS, formatDateAR } from '@/lib/formatters';
+import { BRAND } from '@/lib/brand';
+import { downloadTransactionsExcel } from '@/lib/excel-export';
+import { formatARS, formatDateAR, getTodayISO } from '@/lib/formatters';
 import {
   canAccessTransaction,
   canViewFinances,
@@ -35,6 +44,22 @@ const FILTER_TYPES: Array<'Todos' | TransactionType> = [
   'Egreso',
 ];
 
+type PeriodFilter = 'all' | 'this_month' | 'last_month' | 'today';
+
+const PERIOD_LABELS: Record<PeriodFilter, string> = {
+  all: 'Todos los períodos',
+  this_month: 'Este mes',
+  last_month: 'Mes pasado',
+  today: 'Hoy',
+};
+
+function getPreviousMonthPrefix(todayISO: string): string {
+  const [y, m] = todayISO.split('-').map(Number);
+  if (!y || !m) return todayISO.slice(0, 7);
+  const prev = new Date(y, m - 2, 1);
+  return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+}
+
 export function FinancesView() {
   const currentUser = useStudioStore((s) => s.currentUser);
   const allTransactions = useStudioStore((s) => s.transactions);
@@ -52,11 +77,32 @@ export function FinancesView() {
   const [filterCategory, setFilterCategory] = useState<
     'Todos' | TransactionCategory
   >('Todos');
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
 
-  const scopedTransactions = useMemo(
-    () => allTransactions.filter((tx) => canAccessTransaction(currentUser, tx)),
-    [allTransactions, currentUser]
-  );
+  const today = getTodayISO();
+  const currentMonthPrefix = today.slice(0, 7);
+  const previousMonthPrefix = getPreviousMonthPrefix(today);
+
+  const scopedTransactions = useMemo(() => {
+    return allTransactions.filter((tx) => {
+      if (!canAccessTransaction(currentUser, tx)) return false;
+      if (periodFilter === 'today') return tx.date === today;
+      if (periodFilter === 'this_month') {
+        return tx.date.startsWith(currentMonthPrefix);
+      }
+      if (periodFilter === 'last_month') {
+        return tx.date.startsWith(previousMonthPrefix);
+      }
+      return true;
+    });
+  }, [
+    allTransactions,
+    currentUser,
+    periodFilter,
+    today,
+    currentMonthPrefix,
+    previousMonthPrefix,
+  ]);
 
   const summary = useMemo(() => {
     let totalIn = 0;
@@ -99,6 +145,39 @@ export function FinancesView() {
       return matchType && matchCat;
     });
   }, [scopedTransactions, filterType, filterCategory, singleRubro]);
+
+  const handleExportExcel = () => {
+    if (filteredTransactions.length === 0) {
+      toast.info('No hay movimientos para exportar con el filtro actual');
+      return;
+    }
+
+    const descriptionParts = [
+      PERIOD_LABELS[periodFilter],
+      filterType === 'Todos' ? 'Ingresos y Egresos' : `${filterType}s`,
+      filterCategory === 'Todos' ? 'Todos los rubros' : filterCategory,
+    ];
+
+    const periodTag =
+      periodFilter === 'this_month'
+        ? currentMonthPrefix
+        : periodFilter === 'last_month'
+          ? previousMonthPrefix
+          : today;
+
+    const typeTag = filterType === 'Todos' ? '' : `_${filterType}s`;
+    const filename = `${BRAND.name}_Caja${typeTag}_${periodTag}.xlsx`;
+
+    downloadTransactionsExcel(filteredTransactions, {
+      filename,
+      filterDescription: descriptionParts.join(' · '),
+    });
+    toast.success(
+      `Planilla Excel descargada (${filteredTransactions.length} ${
+        filteredTransactions.length === 1 ? 'movimiento' : 'movimientos'
+      })`
+    );
+  };
 
   const handleDelete = (txId: string) => {
     openConfirmModal(
@@ -207,8 +286,8 @@ export function FinancesView() {
 
       {/* Historial de Movimientos */}
       <div className="bg-white rounded-3xl border border-beige-100 shadow-soft overflow-hidden">
-        <div className="p-5 sm:px-6 border-b border-beige-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
+        <div className="p-5 sm:px-6 border-b border-beige-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="inline-flex bg-beige-50 p-1 rounded-2xl border border-beige-100 self-start">
               {FILTER_TYPES.map((type) => (
                 <button
@@ -225,6 +304,18 @@ export function FinancesView() {
                 </button>
               ))}
             </div>
+
+            <select
+              aria-label="Filtrar por período"
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value as PeriodFilter)}
+              className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
+            >
+              <option value="all">Período: Todos</option>
+              <option value="this_month">Este mes</option>
+              <option value="last_month">Mes pasado</option>
+              <option value="today">Hoy</option>
+            </select>
 
             {!singleRubro && allowedCategories.length > 1 ? (
               <select
@@ -247,14 +338,26 @@ export function FinancesView() {
             ) : null}
           </div>
 
-          <Button
-            size="sm"
-            onClick={openTransactionModal}
-            className="rounded-2xl px-5 py-2.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Registrar Movimiento</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleExportExcel}
+              className="rounded-2xl px-4 py-2.5 border-emerald-200/90 text-emerald-700 hover:bg-emerald-50/70"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              <span>Exportar Excel</span>
+            </Button>
+
+            <Button
+              size="sm"
+              onClick={openTransactionModal}
+              className="rounded-2xl px-5 py-2.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Registrar Movimiento</span>
+            </Button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
