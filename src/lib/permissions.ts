@@ -32,7 +32,7 @@ export const ROLE_DEFINITIONS: Record<UserRole, RoleDefinition> = {
     label: 'Manicurista',
     shortLabel: 'Manicurista',
     description:
-      'Acceso exclusivo a la sección Manicura (agenda, servicios y caja del rubro).',
+      'Acceso exclusivo a Agenda y Turnos, Servicios y Clientas del rubro Manicura.',
     rubros: ['Manicura'],
   },
   peluquera: {
@@ -40,7 +40,7 @@ export const ROLE_DEFINITIONS: Record<UserRole, RoleDefinition> = {
     label: 'Peluquera',
     shortLabel: 'Peluquera',
     description:
-      'Acceso exclusivo a la sección Peluquería (agenda, servicios y caja del rubro).',
+      'Acceso exclusivo a Agenda y Turnos, Servicios y Clientas del rubro Peluquería.',
     rubros: ['Peluquería'],
   },
   ambos: {
@@ -48,7 +48,7 @@ export const ROLE_DEFINITIONS: Record<UserRole, RoleDefinition> = {
     label: 'Manicurista y Peluquera',
     shortLabel: 'Ambos Rubros',
     description:
-      'Acceso profesional a Manicura y Peluquería, sin administración de usuarios.',
+      'Acceso a Agenda y Turnos, Servicios y Clientas de ambos rubros (sin Finanzas ni Usuarios).',
     rubros: ['Manicura', 'Peluquería'],
   },
 };
@@ -108,10 +108,22 @@ export function canManageUsers(
   return isAdmin(user);
 }
 
-export function canResetDemo(
+export function canViewDashboard(
   user: Pick<StudioUser, 'role'> | null | undefined
 ): boolean {
   return isAdmin(user);
+}
+
+export function canViewFinances(
+  user: Pick<StudioUser, 'role'> | null | undefined
+): boolean {
+  return isAdmin(user);
+}
+
+export function getDefaultHomeRoute(
+  user: Pick<StudioUser, 'role'> | null | undefined
+): string {
+  return isAdmin(user) ? '/' : '/agenda';
 }
 
 export function canDeleteClient(
@@ -162,24 +174,17 @@ export function canAccessAppointment(
 
 export function canAccessTransaction(
   user: Pick<StudioUser, 'role'> | null | undefined,
-  tx: Pick<Transaction, 'category'>
+  _tx?: Pick<Transaction, 'category'>
 ): boolean {
-  if (!user) return false;
-  if (user.role === 'admin') return true;
-  if (tx.category === 'Manicura' || tx.category === 'Peluquería') {
-    return canAccessRubro(user, tx.category);
-  }
-  return false;
+  void _tx;
+  return isAdmin(user);
 }
 
 export function getAllowedTransactionCategories(
   user: Pick<StudioUser, 'role'> | null | undefined
 ): TransactionCategory[] {
-  if (!user) return [];
-  if (user.role === 'admin') {
-    return ['Manicura', 'Peluquería', 'Insumos', 'Otros', 'Egreso'];
-  }
-  return getAllowedRubros(user);
+  if (!isAdmin(user)) return [];
+  return ['Manicura', 'Peluquería', 'Insumos', 'Otros', 'Egreso'];
 }
 
 export function staffMatchesRubro(
@@ -229,9 +234,6 @@ export function filterSnapshotForUser(
   const appointments = snapshot.appointments.filter((apt) =>
     canAccessAppointment(user, apt, allServiceMap, staffByName)
   );
-  const transactions = snapshot.transactions.filter((tx) =>
-    canAccessTransaction(user, tx)
-  );
   const staff = snapshot.staff.filter(
     (member) =>
       member.active &&
@@ -245,6 +247,6 @@ export function filterSnapshotForUser(
     services,
     clients: snapshot.clients,
     appointments,
-    transactions,
+    transactions: [],
   };
 }

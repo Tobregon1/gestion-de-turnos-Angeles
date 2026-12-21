@@ -64,10 +64,18 @@ export function ClientsView() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {filtered.length === 0 ? (
-          <div className="md:col-span-2 bg-white rounded-3xl p-12 border border-beige-100 text-center">
+          <div className="md:col-span-2 bg-white rounded-3xl p-12 border border-beige-100 text-center space-y-3">
             <p className="text-sm text-ink-secondary">
-              No se encontraron clientas con ese criterio.
+              {clients.length === 0
+                ? 'Todavía no tenés clientas registradas.'
+                : 'No se encontraron clientas con ese criterio.'}
             </p>
+            {clients.length === 0 ? (
+              <Button size="sm" onClick={() => openClientModal()}>
+                <UserPlus className="w-4 h-4" />
+                <span>Registrar primera clienta</span>
+              </Button>
+            ) : null}
           </div>
         ) : (
           filtered.map((cli) => {

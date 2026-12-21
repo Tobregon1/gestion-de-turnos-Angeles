@@ -35,8 +35,8 @@ function IncomeTooltip({ active, payload }: CustomTooltipProps) {
 
 export function WeeklyIncomeChart({ data }: { data: DailyIncomePoint[] }) {
   return (
-    <div className="h-44 w-full">
-      <ResponsiveContainer width="100%" height="100%">
+    <div className="h-44 w-full min-w-0">
+      <ResponsiveContainer width="100%" height={176} minWidth={0}>
         <BarChart
           data={data}
           margin={{ top: 8, right: 4, left: 4, bottom: 0 }}

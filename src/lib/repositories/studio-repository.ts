@@ -3,9 +3,7 @@ import { BRAND } from '@/lib/brand';
 import { generateId, getTodayISO } from '@/lib/formatters';
 import {
   canAccessRubro,
-  canAccessTransaction,
   filterSnapshotForUser,
-  getAllowedTransactionCategories,
   isAdmin,
 } from '@/lib/permissions';
 import { DEFAULT_USER_ACCOUNTS, getSeedData } from '@/lib/seed-data';
@@ -50,7 +48,6 @@ export interface StudioRepository {
   login(input: LoginFormInput): Promise<StudioUser>;
   logout(): Promise<void>;
   loadSnapshot(): Promise<StudioSnapshot>;
-  resetDemoData(): Promise<{ snapshot: StudioSnapshot; user: StudioUser | null }>;
   createUser(input: CreateUserFormInput): Promise<StudioUser>;
   updateUser(id: string, input: UpdateUserFormInput): Promise<StudioUser>;
   deleteUser(id: string): Promise<void>;
@@ -297,21 +294,6 @@ function createLocalStudioRepository(): StudioRepository {
       const user = requireLocalUser();
       const raw = readRawLocalSnapshot();
       return filterSnapshotForUser(raw, user);
-    },
-
-    async resetDemoData() {
-      requireLocalAdmin();
-      const seededUsers = buildSeedLocalUsers();
-      writeLocalUsers(seededUsers);
-      const seed = hydrateLocalUsersIntoSnapshot(getSeedData());
-      writeLocalSnapshot(seed);
-      const admin = seededUsers.find((u) => u.id === 'usr_admin') ?? seededUsers[0];
-      writeLocalSessionUserId(admin.id);
-      const publicAdmin = toPublicUser(admin);
-      return {
-        snapshot: filterSnapshotForUser(seed, publicAdmin),
-        user: publicAdmin,
-      };
     },
 
     async createUser(input) {
@@ -677,21 +659,9 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async createTransaction(input) {
-      const user = requireLocalUser();
-      const allowedCategories = getAllowedTransactionCategories(user);
+      requireLocalAdmin();
       const resolvedCategory: TransactionCategory =
-        input.category ??
-        (isAdmin(user)
-          ? input.type === 'Ingreso'
-            ? 'Otros'
-            : 'Egreso'
-          : allowedCategories[0]);
-
-      if (!resolvedCategory || !allowedCategories.includes(resolvedCategory)) {
-        throw new Error(
-          'No tenés permisos para registrar movimientos en esa categoría'
-        );
-      }
+        input.category ?? (input.type === 'Ingreso' ? 'Otros' : 'Egreso');
 
       const data = readRawLocalSnapshot();
       const created: Transaction = {
@@ -710,15 +680,8 @@ function createLocalStudioRepository(): StudioRepository {
     },
 
     async deleteTransaction(id) {
-      const user = requireLocalUser();
+      requireLocalAdmin();
       const data = readRawLocalSnapshot();
-      const existing = data.transactions.find((tx) => tx.id === id);
-      if (!existing) return;
-      if (!canAccessTransaction(user, existing)) {
-        throw new Error(
-          'No tenés permisos para eliminar movimientos fuera de tu rubro'
-        );
-      }
       data.transactions = data.transactions.filter((tx) => tx.id !== id);
       writeLocalSnapshot(data);
     },
@@ -771,14 +734,6 @@ function createApiStudioRepository(): StudioRepository {
         cache: 'no-store',
       });
       return res.data;
-    },
-
-    async resetDemoData() {
-      const res = await apiRequest<{
-        data: StudioSnapshot;
-        user?: StudioUser | null;
-      }>('/api/studio/reset', { method: 'POST' });
-      return { snapshot: res.data, user: res.user ?? null };
     },
 
     async createUser(input) {

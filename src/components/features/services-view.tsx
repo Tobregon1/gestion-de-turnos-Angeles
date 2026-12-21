@@ -80,10 +80,14 @@ export function ServicesView() {
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 border border-beige-100 text-center">
+        <div className="bg-white rounded-3xl p-12 border border-beige-100 text-center space-y-3">
           <p className="text-sm text-ink-secondary">
-            No hay servicios en esta categoría.
+            Todavía no hay servicios cargados en esta categoría.
           </p>
+          <Button size="sm" onClick={() => openServiceModal()}>
+            <Plus className="w-4 h-4" />
+            <span>Agregar primer servicio</span>
+          </Button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">

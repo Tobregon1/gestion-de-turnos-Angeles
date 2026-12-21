@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { getInitials } from '@/lib/formatters';
 import {
   canManageUsers,
+  getDefaultHomeRoute,
   getRoleRubros,
   getUserRoleShortLabel,
 } from '@/lib/permissions';
@@ -90,11 +91,11 @@ export function UsersView() {
         </p>
         <div className="pt-2">
           <Link
-            href="/"
+            href={getDefaultHomeRoute(currentUser)}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-blush-300 hover:bg-blush-400 text-white text-sm font-semibold transition-colors shadow-blush"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Volver al Panel Principal</span>
+            <span>Volver a Agenda y Turnos</span>
           </Link>
         </div>
       </div>

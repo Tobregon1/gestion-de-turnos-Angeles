@@ -27,6 +27,7 @@ import {
   canAccessAppointment,
   canAccessService,
   canAccessTransaction,
+  canViewDashboard,
   getAllowedRubros,
   getUserSectionLabel,
 } from '@/lib/permissions';
@@ -155,6 +156,10 @@ export function DashboardView() {
       last7Days,
     };
   }, [appointments, transactions, today, currentMonthPrefix]);
+
+  if (!canViewDashboard(currentUser)) {
+    return null;
+  }
 
   return (
     <div className="space-y-6 view-fade-in">

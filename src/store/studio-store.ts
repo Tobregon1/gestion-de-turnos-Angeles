@@ -3,6 +3,7 @@
 import { toast } from 'sonner';
 import { create } from 'zustand';
 import { formatARS } from '@/lib/formatters';
+import { canViewFinances } from '@/lib/permissions';
 import { getStudioRepository } from '@/lib/repositories/studio-repository';
 import { DEFAULT_PROFESSIONALS, DEFAULT_STAFF } from '@/lib/seed-data';
 import type {
@@ -106,7 +107,6 @@ interface StudioState {
   refreshSnapshot: (options?: { silent?: boolean }) => Promise<void>;
   login: (input: LoginFormInput) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
-  resetDemoData: () => Promise<void>;
 
   // Acciones de dominio
   saveUser: (
@@ -358,30 +358,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     toast.success('Sesión cerrada');
   },
 
-  resetDemoData: async () => {
-    const repo = getStudioRepository(get().storageMode);
-    try {
-      const { snapshot, user } = await repo.resetDemoData();
-      set((state) => ({
-        currentUser: user ?? state.currentUser,
-        professionals: snapshot.professionals,
-        staff: snapshot.staff,
-        users: snapshot.users ?? [],
-        services: snapshot.services,
-        clients: snapshot.clients,
-        appointments: snapshot.appointments,
-        transactions: snapshot.transactions,
-      }));
-      toast.success('Datos de ejemplo restaurados correctamente');
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : 'No se pudieron restaurar los datos'
-      );
-    }
-  },
-
   saveUser: async (input, editingId) => {
     const repo = getStudioRepository(get().storageMode);
     try {
@@ -538,7 +514,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         appointments: state.appointments.map((apt) =>
           apt.id === id ? result.appointment : apt
         ),
-        transactions: [result.transaction, ...state.transactions],
+        transactions: canViewFinances(state.currentUser)
+          ? [result.transaction, ...state.transactions]
+          : state.transactions,
         clients: result.client
           ? state.clients.map((cli) =>
               cli.id === result.client!.id ? result.client! : cli

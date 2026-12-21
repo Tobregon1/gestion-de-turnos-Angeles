@@ -2,13 +2,10 @@
 
 import {
   CalendarHeart,
-  Database,
-  HardDrive,
   LayoutDashboard,
   Link2,
   LogOut,
   Plus,
-  RotateCcw,
   Scissors,
   ShieldCheck,
   Sparkles,
@@ -23,15 +20,15 @@ import { Button } from '@/components/ui/button';
 import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/cn';
 import { getInitials } from '@/lib/formatters';
-import { canManageUsers, canResetDemo } from '@/lib/permissions';
+import { canManageUsers, getDefaultHomeRoute } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 
 export const NAV_ITEMS = [
-  { href: '/', label: 'Panel Principal', Icon: LayoutDashboard, adminOnly: false },
+  { href: '/', label: 'Panel Principal', Icon: LayoutDashboard, adminOnly: true },
   { href: '/agenda', label: 'Agenda y Turnos', Icon: CalendarHeart, adminOnly: false },
   { href: '/servicios', label: 'Servicios y Precios', Icon: Scissors, adminOnly: false },
   { href: '/clientas', label: 'Clientas', Icon: Users, adminOnly: false },
-  { href: '/finanzas', label: 'Caja y Finanzas', Icon: Wallet, adminOnly: false },
+  { href: '/finanzas', label: 'Caja y Finanzas', Icon: Wallet, adminOnly: true },
   { href: '/usuarios', label: 'Usuarios y Roles', Icon: ShieldCheck, adminOnly: true },
 ] as const;
 
@@ -42,26 +39,14 @@ interface SidebarProps {
 
 export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const pathname = usePathname();
-  const storageMode = useStudioStore((s) => s.storageMode);
   const currentUser = useStudioStore((s) => s.currentUser);
   const openAppointmentModal = useStudioStore((s) => s.openAppointmentModal);
   const openShareBookingModal = useStudioStore((s) => s.openShareBookingModal);
-  const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
-  const resetDemoData = useStudioStore((s) => s.resetDemoData);
   const logout = useStudioStore((s) => s.logout);
 
   const visibleNavItems = NAV_ITEMS.filter(
     (item) => !item.adminOnly || canManageUsers(currentUser)
   );
-
-  const handleResetDemo = () => {
-    onCloseMobile();
-    openConfirmModal(
-      'Restaurar datos de ejemplo',
-      'Se reiniciarán todos los turnos, clientas, servicios, movimientos de caja y usuarios a los valores iniciales de demostración.',
-      resetDemoData
-    );
-  };
 
   const handleLogout = async () => {
     onCloseMobile();
@@ -87,7 +72,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
         <div className="overflow-y-auto">
           <div className="px-6 py-7 flex items-center justify-between border-b border-beige-100/80">
             <Link
-              href="/"
+              href={getDefaultHomeRoute(currentUser)}
               onClick={onCloseMobile}
               className="flex items-center gap-3"
             >
@@ -167,7 +152,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           </nav>
         </div>
 
-        <div className="p-5 border-t border-beige-100/80 space-y-2.5">
+        <div className="p-5 border-t border-beige-100/80">
           {currentUser ? (
             <div className="bg-beige-50 rounded-2xl p-3.5 border border-beige-100 space-y-2.5">
               <div className="flex items-center gap-3">
@@ -202,44 +187,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                   <span>Salir</span>
                 </button>
               </div>
-
-              <div
-                title={
-                  storageMode === 'postgres'
-                    ? 'Conectado a PostgreSQL / Supabase vía Drizzle ORM'
-                    : 'Persistiendo en LocalStorage. Configurá DATABASE_URL en .env.local para conectar PostgreSQL / Supabase.'
-                }
-                className={cn(
-                  'flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border',
-                  storageMode === 'postgres'
-                    ? 'bg-emerald-50/80 border-emerald-200/70 text-emerald-700'
-                    : 'bg-white border-beige-200/80 text-ink-secondary'
-                )}
-              >
-                {storageMode === 'postgres' ? (
-                  <>
-                    <Database className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                    <span className="truncate">PostgreSQL conectado</span>
-                  </>
-                ) : (
-                  <>
-                    <HardDrive className="w-3.5 h-3.5 shrink-0 text-blush-400" />
-                    <span className="truncate">Modo Local (DB lista)</span>
-                  </>
-                )}
-              </div>
             </div>
-          ) : null}
-
-          {canResetDemo(currentUser) ? (
-            <button
-              type="button"
-              onClick={handleResetDemo}
-              className="w-full py-2 px-3 rounded-xl text-xs text-ink-muted hover:text-ink-primary hover:bg-beige-50 flex items-center justify-center gap-2 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restaurar datos de ejemplo</span>
-            </button>
           ) : null}
         </div>
       </aside>

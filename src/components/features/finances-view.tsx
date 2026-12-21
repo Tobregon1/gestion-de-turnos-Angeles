@@ -1,6 +1,7 @@
 'use client';
 
-import { Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import {
   CategoryBadge,
@@ -10,8 +11,10 @@ import { Button } from '@/components/ui/button';
 import { formatARS, formatDateAR } from '@/lib/formatters';
 import {
   canAccessTransaction,
+  canViewFinances,
   getAllowedRubros,
   getAllowedTransactionCategories,
+  getDefaultHomeRoute,
 } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type {
@@ -104,6 +107,31 @@ export function FinancesView() {
       () => deleteTransaction(txId)
     );
   };
+
+  if (!canViewFinances(currentUser)) {
+    return (
+      <div className="bg-white rounded-3xl p-10 sm:p-12 border border-beige-100 shadow-soft text-center max-w-lg mx-auto space-y-4 view-fade-in">
+        <div className="w-14 h-14 rounded-2xl bg-blush-50 text-blush-400 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-7 h-7" />
+        </div>
+        <h3 className="font-serif text-xl font-semibold text-ink-primary">
+          Sección exclusiva de Administración
+        </h3>
+        <p className="text-sm text-ink-secondary">
+          Solo las cuentas con rol Admin pueden ver y gestionar Caja y Finanzas.
+        </p>
+        <div className="pt-2">
+          <Link
+            href={getDefaultHomeRoute(currentUser)}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-blush-300 hover:bg-blush-400 text-white text-sm font-semibold transition-colors shadow-blush"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Volver a Agenda y Turnos</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 view-fade-in">

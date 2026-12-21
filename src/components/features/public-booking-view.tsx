@@ -1113,10 +1113,16 @@ export function PublicBookingView({
                           </span>
                         ) : null}
                       </div>
-                      {renderServiceGrid(
-                        manicuraServices,
-                        activeManicuraService?.id,
-                        setManicuraServiceId
+                      {manicuraServices.length === 0 ? (
+                        <p className="text-xs text-ink-secondary py-3">
+                          Todavía no hay servicios de Manicura cargados.
+                        </p>
+                      ) : (
+                        renderServiceGrid(
+                          manicuraServices,
+                          activeManicuraService?.id,
+                          setManicuraServiceId
+                        )
                       )}
                     </div>
 
@@ -1133,10 +1139,16 @@ export function PublicBookingView({
                           </span>
                         ) : null}
                       </div>
-                      {renderServiceGrid(
-                        peluqueriaServices,
-                        activePeluqueriaService?.id,
-                        setPeluqueriaServiceId
+                      {peluqueriaServices.length === 0 ? (
+                        <p className="text-xs text-ink-secondary py-3">
+                          Todavía no hay servicios de Peluquería cargados.
+                        </p>
+                      ) : (
+                        renderServiceGrid(
+                          peluqueriaServices,
+                          activePeluqueriaService?.id,
+                          setPeluqueriaServiceId
+                        )
                       )}
                     </div>
 

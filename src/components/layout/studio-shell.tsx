@@ -1,7 +1,7 @@
 'use client';
 
 import { Sparkles } from 'lucide-react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { LoginView } from '@/components/features/login-view';
 import { Header } from '@/components/layout/header';
@@ -15,6 +15,7 @@ import { TransactionModal } from '@/components/modals/transaction-modal';
 import { UserModal } from '@/components/modals/user-modal';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { BRAND } from '@/lib/brand';
+import { canViewDashboard, getDefaultHomeRoute } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type {
   StorageMode,
@@ -36,6 +37,7 @@ export function StudioShell({
   children,
 }: StudioShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const isPublicBookingRoute = pathname.startsWith('/reservar');
 
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -43,6 +45,19 @@ export function StudioShell({
   const refreshSnapshot = useStudioStore((s) => s.refreshSnapshot);
   const hydrated = useStudioStore((s) => s.hydrated);
   const currentUser = useStudioStore((s) => s.currentUser);
+
+  const shouldRedirectToHome =
+    !isPublicBookingRoute &&
+    hydrated &&
+    Boolean(currentUser) &&
+    pathname === '/' &&
+    !canViewDashboard(currentUser);
+
+  useEffect(() => {
+    if (shouldRedirectToHome && currentUser) {
+      router.replace(getDefaultHomeRoute(currentUser));
+    }
+  }, [shouldRedirectToHome, currentUser, router]);
 
   useEffect(() => {
     if (isPublicBookingRoute) return;
@@ -85,6 +100,21 @@ export function StudioShell({
 
   if (!currentUser) {
     return <LoginView />;
+  }
+
+  if (shouldRedirectToHome) {
+    return (
+      <div className="min-h-screen bg-beige-50 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 animate-pulse">
+          <div className="w-12 h-12 rounded-2xl bg-blush-50 border border-blush-200/60 flex items-center justify-center text-blush-400">
+            <Sparkles className="w-6 h-6" />
+          </div>
+          <p className="font-serif text-lg font-semibold text-ink-primary">
+            {BRAND.name}
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (
