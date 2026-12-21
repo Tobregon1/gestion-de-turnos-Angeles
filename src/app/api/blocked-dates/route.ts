@@ -60,7 +60,7 @@ export async function POST(request: Request) {
           auth.user.displayName.trim().toLowerCase()
       ) {
         return forbiddenResponse(
-          'Solo las administradoras pueden bloquear todo el salón o días de otras profesionales.'
+          'Solo los administradores pueden bloquear todo el salón o días de otras profesionales.'
         );
       }
       targetProfessional = auth.user.displayName;

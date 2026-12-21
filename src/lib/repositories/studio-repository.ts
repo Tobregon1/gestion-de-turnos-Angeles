@@ -199,7 +199,7 @@ function requireLocalUser(): StudioUser {
 function requireLocalAdmin(): StudioUser {
   const user = requireLocalUser();
   if (!isAdmin(user)) {
-    throw new Error('Solo las administradoras pueden realizar esta acción');
+    throw new Error('Solo los administradores pueden realizar esta acción');
   }
   return user;
 }
@@ -293,7 +293,7 @@ function createLocalStudioRepository(): StudioRepository {
 
       if (!found.active) {
         throw new Error(
-          'Tu usuario está desactivado. Contactá a una administradora.'
+          'Tu usuario está desactivado. Contactá a un administrador.'
         );
       }
 
@@ -797,7 +797,7 @@ function createLocalStudioRepository(): StudioRepository {
             user.displayName.trim().toLowerCase()
         ) {
           throw new Error(
-            'Solo las administradoras pueden bloquear todo el salón o días de otras profesionales.'
+            'Solo los administradores pueden bloquear todo el salón o días de otras profesionales.'
           );
         }
         targetProfessional = user.displayName;

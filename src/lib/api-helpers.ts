@@ -63,7 +63,7 @@ export async function requireAdminUser(): Promise<
     return {
       user: null,
       response: forbiddenResponse(
-        'Solo las administradoras pueden realizar esta acción'
+        'Solo los administradores pueden realizar esta acción'
       ),
     };
   }

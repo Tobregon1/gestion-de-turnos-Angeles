@@ -128,7 +128,7 @@ export function UsersView() {
 
         <div className="bg-white rounded-3xl p-5 border border-beige-100 shadow-soft">
           <p className="text-xs font-medium text-ink-secondary uppercase tracking-wider">
-            Administradoras
+            Administradores
           </p>
           <p className="font-serif text-3xl font-semibold text-ink-primary mt-1.5 tabular-nums">
             {users.filter((u) => u.role === 'admin').length}

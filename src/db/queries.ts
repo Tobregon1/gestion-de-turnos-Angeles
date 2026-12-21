@@ -203,7 +203,7 @@ export async function authenticateUserRecord(
 
   if (!row.active) {
     throw new DomainError(
-      'Tu usuario está desactivado. Contactá a una administradora.',
+      'Tu usuario está desactivado. Contactá a un administrador.',
       403
     );
   }
