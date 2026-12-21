@@ -1,10 +1,124 @@
 import { BRAND } from '@/lib/brand';
 import { formatDateAR, getTodayISO } from '@/lib/formatters';
 import type {
+  Appointment,
   PaymentMethod,
   Transaction,
   TransactionCategory,
 } from '@/types/studio';
+
+export const MANUAL_INCOME_LABEL = 'Caja manual (sin turno)';
+
+export interface ProfessionalBillingSummary {
+  professional: string;
+  income: number;
+  appointmentsCount: number;
+  averageTicket: number;
+  share: number;
+  pct: number;
+  byMethod: Record<PaymentMethod, number>;
+  isManualBucket: boolean;
+}
+
+export function computeProfessionalBilling(
+  transactions: Transaction[],
+  appointmentById: ReadonlyMap<string, Pick<Appointment, 'id' | 'professional'>>,
+  knownProfessionals: string[] = []
+): ProfessionalBillingSummary[] {
+  const buckets = new Map<
+    string,
+    {
+      professional: string;
+      income: number;
+      aptIds: Set<string>;
+      manualCount: number;
+      byMethod: Record<PaymentMethod, number>;
+      isManualBucket: boolean;
+    }
+  >();
+
+  const ensureBucket = (name: string, isManualBucket: boolean) => {
+    const key = isManualBucket ? '__manual__' : name.trim().toLowerCase();
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        professional: name,
+        income: 0,
+        aptIds: new Set<string>(),
+        manualCount: 0,
+        byMethod: {
+          Efectivo: 0,
+          Transferencia: 0,
+          'Tarjeta / Mercado Pago': 0,
+        },
+        isManualBucket,
+      };
+      buckets.set(key, bucket);
+    }
+    return bucket;
+  };
+
+  for (const prof of knownProfessionals) {
+    if (prof.trim()) {
+      ensureBucket(prof.trim(), false);
+    }
+  }
+
+  let totalIncome = 0;
+
+  for (const tx of transactions) {
+    if (tx.type !== 'Ingreso') continue;
+    const amount = Number(tx.amount) || 0;
+    totalIncome += amount;
+
+    const linkedApt = tx.appointmentId
+      ? appointmentById.get(tx.appointmentId)
+      : undefined;
+    const profName = linkedApt?.professional?.trim() || null;
+
+    const bucket = profName
+      ? ensureBucket(profName, false)
+      : ensureBucket(MANUAL_INCOME_LABEL, true);
+
+    bucket.income += amount;
+    bucket.byMethod[tx.method] = (bucket.byMethod[tx.method] ?? 0) + amount;
+    if (linkedApt) {
+      bucket.aptIds.add(linkedApt.id);
+    } else {
+      bucket.manualCount += 1;
+    }
+  }
+
+  const rows: ProfessionalBillingSummary[] = [];
+  for (const bucket of buckets.values()) {
+    if (bucket.isManualBucket && bucket.income <= 0) continue;
+    const appointmentsCount = bucket.isManualBucket
+      ? bucket.manualCount
+      : bucket.aptIds.size;
+    const share = totalIncome > 0 ? bucket.income / totalIncome : 0;
+    rows.push({
+      professional: bucket.professional,
+      income: bucket.income,
+      appointmentsCount,
+      averageTicket:
+        appointmentsCount > 0
+          ? Math.round(bucket.income / appointmentsCount)
+          : 0,
+      share,
+      pct: Math.round(share * 100),
+      byMethod: bucket.byMethod,
+      isManualBucket: bucket.isManualBucket,
+    });
+  }
+
+  return rows.toSorted((a, b) => {
+    if (a.isManualBucket !== b.isManualBucket) {
+      return a.isManualBucket ? 1 : -1;
+    }
+    if (b.income !== a.income) return b.income - a.income;
+    return a.professional.localeCompare(b.professional);
+  });
+}
 
 const PAYMENT_METHODS: PaymentMethod[] = [
   'Efectivo',
@@ -269,7 +383,10 @@ function buildStylesXml(): string {
 </styleSheet>`;
 }
 
-function buildMovementsSheetXml(transactions: Transaction[]): string {
+function buildMovementsSheetXml(
+  transactions: Transaction[],
+  professionalByTxId: ReadonlyMap<string, string>
+): string {
   const sorted = transactions.toSorted((a, b) => b.date.localeCompare(a.date));
 
   const headers: CellSpec[] = [
@@ -277,6 +394,7 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
     { type: 'str', value: 'Tipo', style: STYLE.HEADER },
     { type: 'str', value: 'Concepto', style: STYLE.HEADER },
     { type: 'str', value: 'Rubro / Categoría', style: STYLE.HEADER },
+    { type: 'str', value: 'Profesional', style: STYLE.HEADER },
     { type: 'str', value: 'Método de Pago', style: STYLE.HEADER },
     { type: 'str', value: 'Ingreso ($ ARS)', style: STYLE.HEADER },
     { type: 'str', value: 'Egreso ($ ARS)', style: STYLE.HEADER },
@@ -295,6 +413,7 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
     const inAmount = isIncome ? amount : 0;
     const outAmount = isIncome ? 0 : amount;
     const netAmount = isIncome ? amount : -amount;
+    const profLabel = professionalByTxId.get(tx.id) ?? '—';
 
     totalIn += inAmount;
     totalOut += outAmount;
@@ -309,6 +428,7 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
         },
         { type: 'str', value: tx.concept, style: STYLE.TEXT },
         { type: 'str', value: tx.category, style: STYLE.TEXT },
+        { type: 'str', value: profLabel, style: STYLE.TEXT },
         { type: 'str', value: tx.method, style: STYLE.TEXT },
         {
           type: 'num',
@@ -344,21 +464,22 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
         { type: 'str', value: '', style: STYLE.TOTAL_LABEL },
         { type: 'str', value: '', style: STYLE.TOTAL_LABEL },
         { type: 'str', value: '', style: STYLE.TOTAL_LABEL },
+        { type: 'str', value: '', style: STYLE.TOTAL_LABEL },
         {
           type: 'formula',
-          formula: `SUM(F2:F${lastDataRow})`,
+          formula: `SUM(G2:G${lastDataRow})`,
           cachedValue: totalIn,
           style: STYLE.TOTAL_CURRENCY,
         },
         {
           type: 'formula',
-          formula: `SUM(G2:G${lastDataRow})`,
+          formula: `SUM(H2:H${lastDataRow})`,
           cachedValue: totalOut,
           style: STYLE.TOTAL_CURRENCY,
         },
         {
           type: 'formula',
-          formula: `SUM(H2:H${lastDataRow})`,
+          formula: `SUM(I2:I${lastDataRow})`,
           cachedValue: totalIn - totalOut,
           style: STYLE.TOTAL_CURRENCY,
         },
@@ -372,7 +493,7 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
   );
 
   const autoFilterXml =
-    sorted.length > 0 ? `<autoFilter ref="A1:H${lastDataRow}"/>` : '';
+    sorted.length > 0 ? `<autoFilter ref="A1:I${lastDataRow}"/>` : '';
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -386,10 +507,11 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
     <col min="2" max="2" width="14" customWidth="1"/>
     <col min="3" max="3" width="${maxConceptLen}" customWidth="1"/>
     <col min="4" max="4" width="20" customWidth="1"/>
-    <col min="5" max="5" width="24" customWidth="1"/>
-    <col min="6" max="6" width="18" customWidth="1"/>
+    <col min="5" max="5" width="20" customWidth="1"/>
+    <col min="6" max="6" width="24" customWidth="1"/>
     <col min="7" max="7" width="18" customWidth="1"/>
-    <col min="8" max="8" width="20" customWidth="1"/>
+    <col min="8" max="8" width="18" customWidth="1"/>
+    <col min="9" max="9" width="20" customWidth="1"/>
   </cols>
   <sheetData>${rows.join('')}</sheetData>
   ${autoFilterXml}
@@ -398,7 +520,8 @@ function buildMovementsSheetXml(transactions: Transaction[]): string {
 
 function buildSummarySheetXml(
   transactions: Transaction[],
-  filterDescription: string
+  filterDescription: string,
+  professionalBilling: ProfessionalBillingSummary[]
 ): string {
   let totalIn = 0;
   let totalOut = 0;
@@ -532,23 +655,110 @@ function buildSummarySheetXml(
     );
   }
 
+  // Bloque 4: Facturación por Profesional
+  if (professionalBilling.length > 0) {
+    r++; // fila en blanco
+    rows.push(
+      renderRow(r++, [
+        { type: 'str', value: 'Facturación por Profesional', style: STYLE.HEADER },
+        { type: 'str', value: 'Ingresos ($ ARS)', style: STYLE.HEADER },
+        { type: 'str', value: 'Turnos', style: STYLE.HEADER },
+        { type: 'str', value: 'Ticket Promedio', style: STYLE.HEADER },
+        { type: 'str', value: 'Participación', style: STYLE.HEADER },
+      ])
+    );
+    let profTotalIncome = 0;
+    let profTotalApts = 0;
+    for (const item of professionalBilling) {
+      profTotalIncome += item.income;
+      profTotalApts += item.appointmentsCount;
+      rows.push(
+        renderRow(r++, [
+          { type: 'str', value: item.professional, style: STYLE.TEXT },
+          {
+            type: 'num',
+            value: item.income,
+            style: STYLE.INCOME_CURRENCY,
+          },
+          {
+            type: 'num',
+            value: item.appointmentsCount,
+            style: STYLE.INTEGER,
+          },
+          {
+            type: 'num',
+            value: item.averageTicket,
+            style: STYLE.CURRENCY,
+          },
+          {
+            type: 'num',
+            value: item.share,
+            style: STYLE.PERCENT,
+          },
+        ])
+      );
+    }
+    rows.push(
+      renderRow(r++, [
+        { type: 'str', value: 'TOTAL INGRESOS', style: STYLE.TOTAL_LABEL },
+        {
+          type: 'num',
+          value: profTotalIncome,
+          style: STYLE.TOTAL_CURRENCY,
+        },
+        {
+          type: 'num',
+          value: profTotalApts,
+          style: STYLE.TOTAL_LABEL,
+        },
+        {
+          type: 'num',
+          value:
+            profTotalApts > 0
+              ? Math.round(profTotalIncome / profTotalApts)
+              : 0,
+          style: STYLE.TOTAL_CURRENCY,
+        },
+        {
+          type: 'num',
+          value: profTotalIncome > 0 ? 1 : 0,
+          style: STYLE.PERCENT,
+        },
+      ])
+    );
+  }
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cols>
-    <col min="1" max="1" width="32" customWidth="1"/>
+    <col min="1" max="1" width="34" customWidth="1"/>
     <col min="2" max="2" width="20" customWidth="1"/>
-    <col min="3" max="3" width="18" customWidth="1"/>
-    <col min="4" max="4" width="18" customWidth="1"/>
+    <col min="3" max="3" width="16" customWidth="1"/>
+    <col min="4" max="4" width="20" customWidth="1"/>
+    <col min="5" max="5" width="16" customWidth="1"/>
   </cols>
   <sheetData>${rows.join('')}</sheetData>
 </worksheet>`;
 }
 
+export interface ExcelExportContext {
+  filterDescription?: string;
+  professionalByTxId?: ReadonlyMap<string, string>;
+  professionalBilling?: ProfessionalBillingSummary[];
+}
+
 export function buildTransactionsExcelBytes(
   transactions: Transaction[],
-  filterDescription = 'Todos los movimientos'
+  context: string | ExcelExportContext = 'Todos los movimientos'
 ): Uint8Array {
   const encoder = new TextEncoder();
+  const resolved: ExcelExportContext =
+    typeof context === 'string' ? { filterDescription: context } : context;
+  const filterDescription =
+    resolved.filterDescription ?? 'Todos los movimientos';
+  const professionalByTxId =
+    resolved.professionalByTxId ?? new Map<string, string>();
+  const professionalBilling = resolved.professionalBilling ?? [];
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -591,12 +801,18 @@ export function buildTransactionsExcelBytes(
     { name: 'xl/styles.xml', data: encoder.encode(buildStylesXml()) },
     {
       name: 'xl/worksheets/sheet1.xml',
-      data: encoder.encode(buildMovementsSheetXml(transactions)),
+      data: encoder.encode(
+        buildMovementsSheetXml(transactions, professionalByTxId)
+      ),
     },
     {
       name: 'xl/worksheets/sheet2.xml',
       data: encoder.encode(
-        buildSummarySheetXml(transactions, filterDescription)
+        buildSummarySheetXml(
+          transactions,
+          filterDescription,
+          professionalBilling
+        )
       ),
     },
   ];
@@ -609,12 +825,15 @@ export function downloadTransactionsExcel(
   options?: {
     filename?: string;
     filterDescription?: string;
+    professionalByTxId?: ReadonlyMap<string, string>;
+    professionalBilling?: ProfessionalBillingSummary[];
   }
 ): void {
-  const bytes = buildTransactionsExcelBytes(
-    transactions,
-    options?.filterDescription ?? 'Todos los movimientos'
-  );
+  const bytes = buildTransactionsExcelBytes(transactions, {
+    filterDescription: options?.filterDescription ?? 'Todos los movimientos',
+    professionalByTxId: options?.professionalByTxId,
+    professionalBilling: options?.professionalBilling,
+  });
   const blob = new Blob([bytes.buffer as ArrayBuffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });

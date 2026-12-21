@@ -6,17 +6,23 @@ import {
   Plus,
   ShieldAlert,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import {
   CategoryBadge,
+  RoleBadge,
   TransactionCategoryBadge,
 } from '@/components/ui/badges';
 import { Button } from '@/components/ui/button';
 import { BRAND } from '@/lib/brand';
-import { downloadTransactionsExcel } from '@/lib/excel-export';
+import {
+  computeProfessionalBilling,
+  downloadTransactionsExcel,
+  MANUAL_INCOME_LABEL,
+} from '@/lib/excel-export';
 import { formatARS, formatDateAR, getTodayISO } from '@/lib/formatters';
 import {
   canAccessTransaction,
@@ -27,6 +33,7 @@ import {
 } from '@/lib/permissions';
 import { useStudioStore } from '@/store/studio-store';
 import type {
+  Appointment,
   PaymentMethod,
   TransactionCategory,
   TransactionType,
@@ -63,6 +70,8 @@ function getPreviousMonthPrefix(todayISO: string): string {
 export function FinancesView() {
   const currentUser = useStudioStore((s) => s.currentUser);
   const allTransactions = useStudioStore((s) => s.transactions);
+  const appointments = useStudioStore((s) => s.appointments);
+  const staff = useStudioStore((s) => s.staff);
   const openTransactionModal = useStudioStore((s) => s.openTransactionModal);
   const deleteTransaction = useStudioStore((s) => s.deleteTransaction);
   const openConfirmModal = useStudioStore((s) => s.openConfirmModal);
@@ -77,11 +86,37 @@ export function FinancesView() {
   const [filterCategory, setFilterCategory] = useState<
     'Todos' | TransactionCategory
   >('Todos');
+  const [filterProfessional, setFilterProfessional] = useState<string>('Todos');
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
 
   const today = getTodayISO();
   const currentMonthPrefix = today.slice(0, 7);
   const previousMonthPrefix = getPreviousMonthPrefix(today);
+
+  const appointmentMap = useMemo(() => {
+    const map = new Map<string, Appointment>();
+    for (const apt of appointments) map.set(apt.id, apt);
+    return map;
+  }, [appointments]);
+
+  const staffByNameLower = useMemo(() => {
+    return new Map(
+      staff.map((m) => [m.displayName.trim().toLowerCase(), m])
+    );
+  }, [staff]);
+
+  const knownProfessionals = useMemo(() => {
+    const names = new Set<string>();
+    for (const member of staff) {
+      if (member.active && member.role !== 'admin') {
+        names.add(member.displayName);
+      }
+    }
+    for (const apt of appointments) {
+      if (apt.professional.trim()) names.add(apt.professional.trim());
+    }
+    return Array.from(names).toSorted((a, b) => a.localeCompare(b));
+  }, [staff, appointments]);
 
   const scopedTransactions = useMemo(() => {
     return allTransactions.filter((tx) => {
@@ -103,6 +138,30 @@ export function FinancesView() {
     currentMonthPrefix,
     previousMonthPrefix,
   ]);
+
+  // Mapa tx.id -> nombre de profesional (si está vinculado a un turno)
+  const professionalByTxId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tx of scopedTransactions) {
+      if (tx.appointmentId) {
+        const apt = appointmentMap.get(tx.appointmentId);
+        if (apt?.professional) {
+          map.set(tx.id, apt.professional);
+        }
+      }
+    }
+    return map;
+  }, [scopedTransactions, appointmentMap]);
+
+  const professionalBilling = useMemo(
+    () =>
+      computeProfessionalBilling(
+        scopedTransactions,
+        appointmentMap,
+        knownProfessionals
+      ),
+    [scopedTransactions, appointmentMap, knownProfessionals]
+  );
 
   const summary = useMemo(() => {
     let totalIn = 0;
@@ -142,9 +201,24 @@ export function FinancesView() {
         singleRubro !== null ||
         filterCategory === 'Todos' ||
         tx.category === filterCategory;
-      return matchType && matchCat;
+      const txProf = professionalByTxId.get(tx.id) ?? null;
+      const matchProf =
+        filterProfessional === 'Todos' ||
+        (filterProfessional === MANUAL_INCOME_LABEL
+          ? txProf === null
+          : txProf !== null &&
+            txProf.trim().toLowerCase() ===
+              filterProfessional.trim().toLowerCase());
+      return matchType && matchCat && matchProf;
     });
-  }, [scopedTransactions, filterType, filterCategory, singleRubro]);
+  }, [
+    scopedTransactions,
+    filterType,
+    filterCategory,
+    singleRubro,
+    filterProfessional,
+    professionalByTxId,
+  ]);
 
   const handleExportExcel = () => {
     if (filteredTransactions.length === 0) {
@@ -156,6 +230,9 @@ export function FinancesView() {
       PERIOD_LABELS[periodFilter],
       filterType === 'Todos' ? 'Ingresos y Egresos' : `${filterType}s`,
       filterCategory === 'Todos' ? 'Todos los rubros' : filterCategory,
+      filterProfessional === 'Todos'
+        ? 'Todas las profesionales'
+        : filterProfessional,
     ];
 
     const periodTag =
@@ -166,11 +243,23 @@ export function FinancesView() {
           : today;
 
     const typeTag = filterType === 'Todos' ? '' : `_${filterType}s`;
-    const filename = `${BRAND.name}_Caja${typeTag}_${periodTag}.xlsx`;
+    const profTag =
+      filterProfessional === 'Todos'
+        ? ''
+        : `_${filterProfessional.replace(/\s+/g, '_')}`;
+    const filename = `${BRAND.name}_Caja${typeTag}${profTag}_${periodTag}.xlsx`;
+
+    const exportProfBilling = computeProfessionalBilling(
+      filteredTransactions,
+      appointmentMap,
+      filterProfessional === 'Todos' ? knownProfessionals : []
+    );
 
     downloadTransactionsExcel(filteredTransactions, {
       filename,
       filterDescription: descriptionParts.join(' · '),
+      professionalByTxId,
+      professionalBilling: exportProfBilling,
     });
     toast.success(
       `Planilla Excel descargada (${filteredTransactions.length} ${
@@ -284,6 +373,102 @@ export function FinancesView() {
         </div>
       </div>
 
+      {/* Facturación por Profesional (ideal para cierres y comisiones) */}
+      {professionalBilling.length > 0 ? (
+        <div className="bg-white rounded-3xl p-6 border border-beige-100 shadow-soft space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="font-serif text-lg font-semibold text-ink-primary">
+                Facturación por Profesional
+              </h3>
+              <p className="text-xs text-ink-secondary">
+                {PERIOD_LABELS[periodFilter]} • Tocá una tarjeta para filtrar
+                sus movimientos
+              </p>
+            </div>
+            {filterProfessional !== 'Todos' ? (
+              <button
+                type="button"
+                onClick={() => setFilterProfessional('Todos')}
+                className="text-xs font-semibold text-blush-400 hover:underline self-start sm:self-auto"
+              >
+                Ver todas las profesionales
+              </button>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {professionalBilling.map((item) => {
+              const staffInfo = staffByNameLower.get(
+                item.professional.trim().toLowerCase()
+              );
+              const isSelected = filterProfessional === item.professional;
+              return (
+                <button
+                  key={item.professional}
+                  type="button"
+                  onClick={() =>
+                    setFilterProfessional(
+                      isSelected ? 'Todos' : item.professional
+                    )
+                  }
+                  className={`p-4 rounded-2xl border text-left transition-all space-y-3 ${
+                    isSelected
+                      ? 'bg-blush-50/50 border-blush-300 ring-2 ring-blush-200/70'
+                      : 'bg-beige-50/60 border-beige-100 hover:border-blush-200 hover:bg-beige-50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <UserCheck className="w-3.5 h-3.5 text-blush-400 shrink-0" />
+                        <span className="font-semibold text-sm text-ink-primary truncate">
+                          {item.professional}
+                        </span>
+                      </div>
+                      {staffInfo ? (
+                        <div className="mt-1">
+                          <RoleBadge role={staffInfo.role} />
+                        </div>
+                      ) : null}
+                    </div>
+                    <span className="text-xs font-bold text-blush-400 tabular-nums shrink-0">
+                      {item.pct}%
+                    </span>
+                  </div>
+
+                  <div>
+                    <p className="font-serif text-2xl font-semibold text-emerald-700 tabular-nums leading-tight">
+                      {formatARS(item.income)}
+                    </p>
+                    <p className="text-[11px] text-ink-secondary mt-1 tabular-nums">
+                      {item.appointmentsCount}{' '}
+                      {item.isManualBucket
+                        ? item.appointmentsCount === 1
+                          ? 'movimiento'
+                          : 'movimientos'
+                        : item.appointmentsCount === 1
+                          ? 'turno cobrado'
+                          : 'turnos cobrados'}
+                      {item.averageTicket > 0
+                        ? ` · Ticket prom. ${formatARS(item.averageTicket)}`
+                        : ''}
+                    </p>
+                  </div>
+
+                  <div className="w-full h-1.5 bg-beige-200/70 rounded-full overflow-hidden">
+                    <div
+                      style={{ width: `${item.pct}%` }}
+                      className="h-full bg-blush-300 rounded-full transition-[width] duration-500 ease-out"
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {/* Historial de Movimientos */}
       <div className="bg-white rounded-3xl border border-beige-100 shadow-soft overflow-hidden">
         <div className="p-5 sm:px-6 border-b border-beige-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -336,6 +521,25 @@ export function FinancesView() {
                 ))}
               </select>
             ) : null}
+
+            {knownProfessionals.length > 0 ? (
+              <select
+                aria-label="Filtrar por profesional"
+                value={filterProfessional}
+                onChange={(e) => setFilterProfessional(e.target.value)}
+                className="px-3.5 py-2 rounded-2xl bg-beige-50 border border-beige-200 text-xs font-medium text-ink-primary focus:outline-none focus:border-blush-300"
+              >
+                <option value="Todos">Profesional: Todas</option>
+                {knownProfessionals.map((prof) => (
+                  <option key={prof} value={prof}>
+                    {prof}
+                  </option>
+                ))}
+                <option value={MANUAL_INCOME_LABEL}>
+                  {MANUAL_INCOME_LABEL}
+                </option>
+              </select>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -367,6 +571,7 @@ export function FinancesView() {
                 <th className="py-3.5 px-6 font-semibold">Fecha</th>
                 <th className="py-3.5 px-6 font-semibold">Concepto</th>
                 <th className="py-3.5 px-6 font-semibold">Rubro</th>
+                <th className="py-3.5 px-6 font-semibold">Profesional</th>
                 <th className="py-3.5 px-6 font-semibold">Método</th>
                 <th className="py-3.5 px-6 font-semibold text-right">Monto</th>
                 <th className="py-3.5 px-4" />
@@ -376,63 +581,69 @@ export function FinancesView() {
               {filteredTransactions.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="py-10 text-center text-ink-secondary"
                   >
                     No hay movimientos registrados.
                   </td>
                 </tr>
               ) : (
-                filteredTransactions.map((tx) => (
-                  <tr
-                    key={tx.id}
-                    className="hover:bg-beige-50/40 transition-colors"
-                  >
-                    <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap tabular-nums">
-                      {formatDateAR(tx.date)}
-                    </td>
-                    <td className="py-4 px-6 font-medium text-ink-primary">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            tx.type === 'Ingreso'
-                              ? 'bg-emerald-400'
-                              : 'bg-rose-400'
-                          }`}
-                        />
-                        <span>{tx.concept}</span>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6 whitespace-nowrap">
-                      <TransactionCategoryBadge category={tx.category} />
-                    </td>
-                    <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap">
-                      {tx.method}
-                    </td>
-                    <td
-                      className={`py-4 px-6 text-right font-semibold whitespace-nowrap tabular-nums ${
-                        tx.type === 'Ingreso'
-                          ? 'text-emerald-700'
-                          : 'text-rose-600'
-                      }`}
+                filteredTransactions.map((tx) => {
+                  const prof = professionalByTxId.get(tx.id);
+                  return (
+                    <tr
+                      key={tx.id}
+                      className="hover:bg-beige-50/40 transition-colors"
                     >
-                      {tx.type === 'Ingreso' ? '+' : '-'}{' '}
-                      {formatARS(tx.amount)}
-                    </td>
-                    <td className="py-4 px-4 text-right">
-                      <Button
-                        variant="danger"
-                        size="icon"
-                        title="Eliminar"
-                        aria-label={`Eliminar movimiento ${tx.concept}`}
-                        onClick={() => handleDelete(tx.id)}
-                        className="p-1.5"
+                      <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap tabular-nums">
+                        {formatDateAR(tx.date)}
+                      </td>
+                      <td className="py-4 px-6 font-medium text-ink-primary">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              tx.type === 'Ingreso'
+                                ? 'bg-emerald-400'
+                                : 'bg-rose-400'
+                            }`}
+                          />
+                          <span>{tx.concept}</span>
+                        </div>
+                      </td>
+                      <td className="py-4 px-6 whitespace-nowrap">
+                        <TransactionCategoryBadge category={tx.category} />
+                      </td>
+                      <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap">
+                        {prof ?? <span className="text-ink-muted">—</span>}
+                      </td>
+                      <td className="py-4 px-6 text-xs text-ink-secondary whitespace-nowrap">
+                        {tx.method}
+                      </td>
+                      <td
+                        className={`py-4 px-6 text-right font-semibold whitespace-nowrap tabular-nums ${
+                          tx.type === 'Ingreso'
+                            ? 'text-emerald-700'
+                            : 'text-rose-600'
+                        }`}
                       >
-                        <Trash2 className="w-4 h-4" />
-                      </Button>
-                    </td>
-                  </tr>
-                ))
+                        {tx.type === 'Ingreso' ? '+' : '-'}{' '}
+                        {formatARS(tx.amount)}
+                      </td>
+                      <td className="py-4 px-4 text-right">
+                        <Button
+                          variant="danger"
+                          size="icon"
+                          title="Eliminar"
+                          aria-label={`Eliminar movimiento ${tx.concept}`}
+                          onClick={() => handleDelete(tx.id)}
+                          className="p-1.5"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
